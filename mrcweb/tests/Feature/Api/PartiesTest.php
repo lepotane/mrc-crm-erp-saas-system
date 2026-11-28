@@ -161,4 +161,31 @@ class PartiesTest extends TestCase
         $this->apiDelete("/api/v1/documents/{$docId}", [], $headers)->assertOk();
         $this->apiDelete("/api/v1/parties/{$partyId}", [], $headers)->assertOk();
     }
+
+    public function test_yeni_olusturulan_cari_listede_hemen_gorunur(): void
+    {
+        $owner = $this->registerUser();
+        $headers = $this->headersFrom($owner);
+
+        $name = 'Hemen Gorunen Musteri '.uniqid();
+
+        $created = $this->apiPost('/api/v1/parties', [
+            'name' => $name,
+            'type' => 'customer',
+        ], $headers)->assertCreated();
+
+        $partyId = $created->json('party.id');
+        $this->assertNotNull($partyId);
+        // store() sözleşmesi: mesaj + cari (bkz. docblock).
+        $this->assertIsString($created->json('message'));
+
+        // Arayüz create sonrası sayfa/filtreleri sıfırlayıp listeyi yeniler:
+        // aynı sorguyla cari hemen bulunabilir olmalı.
+        $list = $this->apiGet('/api/v1/parties?search='.urlencode($name).'&type=customer', $headers)
+            ->assertOk();
+
+        $this->assertGreaterThanOrEqual(1, $list->json('meta.total'));
+        $this->assertContains($partyId, array_column($list->json('data'), 'id'));
+        $this->assertContains($name, array_column($list->json('data'), 'name'));
+    }
 }

@@ -2,7 +2,7 @@
 // Öncelik: BarcodeDetector (Chrome/Android native); yoksa zxing-wasm fallback (iOS Safari).
 // - Arka kamera, fener (torch), başarıda bip + titreşim, çift okuma koruması (debounce).
 // - resolveBarcode: tek API araması + 60 sn lokal önbellek (<500 ms hedefi).
-// - V2-3 henüz yok: sayım entegrasyonu V2-3'te bu composable + BarcodeScanner ile kurulur.
+// - Kamera açma hataları kullanıcıya özel kodlarla döner; tüm yollar iz bırakmadan kapanır.
 
 import { ref } from 'vue';
 import client from '../api/client';
@@ -13,6 +13,14 @@ const NATIVE_FORMATS = [
 
 const cache = new Map(); // barkod -> { product, at }
 const CACHE_TTL_MS = 60_000;
+const METADATA_TIMEOUT_MS = 5000;
+const FALLBACK_ERROR_LIMIT = 3;
+
+// Yalnızca geliştirme ortamında, hata adı/kodu dışında veri yazılmaz
+// (kamera etiketi, cihaz kimliği, barkod veya kullanıcı bilgisi asla loglanmaz).
+function devLog(...args) {
+    if (import.meta.env?.DEV) console.warn('[BarcodeScanner]', ...args);
+}
 
 export function isScannerSupported() {
     return typeof window !== 'undefined'
@@ -22,6 +30,25 @@ export function isScannerSupported() {
 function isSecureCameraContext() {
     if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) return false;
     return window.isSecureContext === true;
+}
+
+function mediaErrorCode(err) {
+    const name = err && err.name ? String(err.name) : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return 'camera-denied';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'camera-not-found';
+    if (name === 'NotReadableError' || name === 'TrackStartError') return 'camera-busy';
+    // Kısıt karşılanamadıysa arka kamera yok demektir; sade constraints ile yeniden denenir.
+    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') return 'camera-not-found';
+    return 'camera-error';
+}
+
+const ERROR_PRIORITY = ['camera-denied', 'camera-busy', 'camera-not-found', 'camera-error'];
+
+function pickErrorCode(codes) {
+    for (const code of ERROR_PRIORITY) {
+        if (codes.includes(code)) return code;
+    }
+    return 'camera-error';
 }
 
 function beep() {
@@ -58,12 +85,18 @@ export function useBarcodeScanner() {
     let stream = null;
     let rafId = 0;
     let timerId = 0;
+    let metadataTimerId = 0;
+    let metadataCleanup = null;
     let detector = null;
     let zxing = null;
     let lastEmitAt = 0;
     let lastEmitCode = '';
     let onDetectCb = null;
     let emitTimer = 0;
+    let generation = 0;
+    let fallbackErrors = 0;
+    let lastVideoEl = null;
+    let lastOnDetect = null;
 
     const DEBOUNCE_MS = 1500;
 
@@ -78,6 +111,45 @@ export function useBarcodeScanner() {
         if (onDetectCb) onDetectCb(code);
     }
 
+    // Bir açılışın async adımlarını (kamera izni, play, metadata, wasm init) iptal etmek için.
+    // stop()/retry() generation'ı artırır; eski döngüler bundan sonra zamanlayıcı kurmaz.
+    function clearMetadataWait(ok) {
+        if (!metadataCleanup) return;
+        const done = metadataCleanup;
+        metadataCleanup = null;
+        done(ok);
+    }
+
+    function waitForMetadata(video) {
+        return new Promise((resolve) => {
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+                resolve(true);
+                return;
+            }
+            let settled = false;
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                video.removeEventListener('loadedmetadata', onLoaded);
+                window.clearTimeout(metadataTimerId);
+                metadataTimerId = 0;
+                if (metadataCleanup === finish) metadataCleanup = null;
+                resolve(ok);
+            };
+            const onLoaded = () => finish(true);
+            metadataCleanup = finish;
+            video.addEventListener('loadedmetadata', onLoaded);
+            metadataTimerId = window.setTimeout(() => finish(false), METADATA_TIMEOUT_MS);
+        });
+    }
+
+    function fail(code, token) {
+        if (token !== generation) return false;
+        error.value = code;
+        stop();
+        return false;
+    }
+
     async function detectNative(video) {
         try {
             const codes = await detector.detect(video);
@@ -88,19 +160,26 @@ export function useBarcodeScanner() {
         } catch { /* kare atlanır, döngü sürer */ }
     }
 
-    async function detectFallback(video, canvas) {
+    async function detectFallback(video, canvas, token) {
         try {
             if (!zxing) {
-                zxing = await import('zxing-wasm/reader');
-                // Vite, emscripten wasm'ını derleme çıktısına `?url` ile alır
-                // (ham dosya public/ altında durmaz; sürümle birlikte hash'lenir).
-                // Bildirilmezse /build/assets/zxing_reader.wasm arar ve iOS
-                // taraması sessizce hiç çalışmaz.
-                const { default: wasmUrl } = await import('zxing-wasm/reader/zxing_reader.wasm?url');
-                if (zxing.setZXingModuleOverrides) {
-                    zxing.setZXingModuleOverrides({ locateFile: () => wasmUrl });
+                try {
+                    zxing = await import('zxing-wasm/reader');
+                    // Vite, emscripten wasm'ını derleme çıktısına `?url` ile alır
+                    // (ham dosya public/ altında durmaz; sürümle birlikte hash'lenir).
+                    // Bildirilmezse /build/assets/zxing_reader.wasm arar ve iOS
+                    // taraması sessizce hiç çalışmaz.
+                    const { default: wasmUrl } = await import('zxing-wasm/reader/zxing_reader.wasm?url');
+                    if (typeof zxing.setZXingModuleOverrides === 'function') {
+                        zxing.setZXingModuleOverrides({ locateFile: () => wasmUrl });
+                    }
+                    if (typeof zxing.prepareZXingModule === 'function') await zxing.prepareZXingModule();
+                } catch (err) {
+                    zxing = null;
+                    devLog('zxing init failed:', err?.name);
+                    fail('scanner-fallback-failed', token);
+                    return;
                 }
-                if (zxing.prepareZXingModule) await zxing.prepareZXingModule();
             }
             const w = video.videoWidth, h = video.videoHeight;
             if (!w || !h) return;
@@ -113,68 +192,167 @@ export function useBarcodeScanner() {
                 formats: ['EAN-13', 'EAN-8', 'Code128', 'Code39', 'ITF', 'UPC-A', 'UPC-E', 'QRCode'],
                 tryHarder: true,
             });
+            fallbackErrors = 0;
             if (results && results.length && results[0].text) emit(results[0].text);
-        } catch { /* kare atlanır, döngü sürer */ }
+        } catch (err) {
+            fallbackErrors += 1;
+            devLog('zxing decode failed:', err?.name, `(${fallbackErrors}/${FALLBACK_ERROR_LIMIT})`);
+            if (fallbackErrors >= FALLBACK_ERROR_LIMIT) fail('scanner-fallback-failed', token);
+        }
+    }
+
+    // Arka kamera -> etiketle eşleşen fiziksel kamera -> tek kamera (video:true) sırası.
+    // OverconstrainedError ve NotFoundError bu zincirde sonuçlanmazsa camera-not-found döner.
+    async function acquireStream(token) {
+        const errors = [];
+        const gum = (constraints) => navigator.mediaDevices.getUserMedia(constraints);
+
+        try {
+            return await gum({
+                video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+                audio: false,
+            });
+        } catch (err) {
+            errors.push(mediaErrorCode(err));
+            devLog('getUserMedia(environment) failed:', err?.name);
+        }
+
+        if (token !== generation) return null;
+
+        let rearId = '';
+        try {
+            if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const rear = (devices || []).find(
+                    (d) => d && d.kind === 'videoinput' && d.deviceId && /back|rear|environment/i.test(d.label || ''),
+                );
+                rearId = rear ? rear.deviceId : '';
+            }
+        } catch (err) {
+            devLog('enumerateDevices failed:', err?.name);
+        }
+
+        if (token !== generation) return null;
+
+        if (rearId) {
+            try {
+                return await gum({ video: { deviceId: { exact: rearId } }, audio: false });
+            } catch (err) {
+                errors.push(mediaErrorCode(err));
+                devLog('getUserMedia(rear device) failed:', err?.name);
+            }
+        }
+
+        if (token !== generation) return null;
+
+        try {
+            return await gum({ video: true, audio: false });
+        } catch (err) {
+            errors.push(mediaErrorCode(err));
+            devLog('getUserMedia(default) failed:', err?.name);
+        }
+
+        if (token === generation) error.value = pickErrorCode(errors);
+        return null;
     }
 
     async function start(videoEl, onDetect) {
         stop();
         error.value = '';
-        onDetectCb = onDetect || null;
+        fallbackErrors = 0;
+        lastVideoEl = videoEl || null;
+        lastOnDetect = onDetect || null;
+        onDetectCb = lastOnDetect;
+        const token = ++generation;
+
+        if (!videoEl) {
+            error.value = 'camera-error';
+            return false;
+        }
 
         if (!isSecureCameraContext()) {
             error.value = 'camera-insecure';
             return false;
         }
 
+        stream = await acquireStream(token);
+        if (!stream) return false;
+
+        videoEl.srcObject = stream;
         try {
-            stream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-                audio: false,
-            });
-        } catch {
-            error.value = 'camera-denied';
+            await videoEl.play();
+        } catch (err) {
+            devLog('video.play failed:', err?.name);
+            fail('camera-play-failed', token);
             return false;
         }
 
-        videoEl.srcObject = stream;
-        await videoEl.play().catch(() => {});
+        if (token !== generation) {
+            stop();
+            return false;
+        }
 
         try {
             const track = stream.getVideoTracks()[0];
-            const caps = track && track.getCapabilities ? track.getCapabilities() : {};
-            canTorch.value = !!caps.torch;
+            const caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+            canTorch.value = !!caps?.torch;
         } catch {
             canTorch.value = false;
         }
 
-        if ('BarcodeDetector' in window) {
+        if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
             try {
-                const supported = await window.BarcodeDetector.getSupportedFormats().catch(() => NATIVE_FORMATS);
-                const formats = NATIVE_FORMATS.filter((f) => supported.includes(f));
-                detector = new window.BarcodeDetector({ formats: formats.length ? formats : NATIVE_FORMATS });
-                usingFallback.value = false;
-            } catch {
+                const getSupportedFormats = window.BarcodeDetector.getSupportedFormats;
+                const supported = typeof getSupportedFormats === 'function'
+                    ? await getSupportedFormats.call(window.BarcodeDetector)
+                    : null;
+                if (Array.isArray(supported)) {
+                    const formats = NATIVE_FORMATS.filter((f) => supported.includes(f));
+                    detector = new window.BarcodeDetector({ formats: formats.length ? formats : NATIVE_FORMATS });
+                } else {
+                    // getSupportedFormats yoksa native destek yok sayılır, zxing'e geçilir.
+                    detector = null;
+                }
+            } catch (err) {
+                devLog('BarcodeDetector init failed:', err?.name);
                 detector = null;
             }
+        }
+        usingFallback.value = !detector;
+
+        if (token !== generation) {
+            stop();
+            return false;
+        }
+
+        // iOS'ta play() çözülse bile videoWidth bir süre 0 kalabilir; döngü buna göre başlatılır.
+        const hasMetadata = await waitForMetadata(videoEl);
+        if (token !== generation) return false;
+        if (!hasMetadata || !videoEl.videoWidth || !videoEl.videoHeight) {
+            fail('camera-timeout', token);
+            return false;
         }
 
         running.value = true;
 
         if (detector) {
             const loop = async () => {
-                if (!running.value) return;
-                await detectNative(videoEl);
-                timerId = window.setTimeout(loop, 220);
+                if (!running.value || token !== generation) return;
+                try {
+                    if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) await detectNative(videoEl);
+                } catch { /* kare atlanır, döngü sürer */ }
+                if (running.value && token === generation) timerId = window.setTimeout(loop, 220);
             };
             loop();
         } else {
             usingFallback.value = true;
             const canvas = document.createElement('canvas');
             const loop = async () => {
-                if (!running.value) return;
-                await detectFallback(videoEl, canvas);
-                timerId = window.setTimeout(loop, 450);
+                if (!running.value || token !== generation) return;
+                if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+                    await detectFallback(videoEl, canvas, token);
+                }
+                if (running.value && token === generation) timerId = window.setTimeout(loop, 450);
             };
             loop();
         }
@@ -183,17 +361,33 @@ export function useBarcodeScanner() {
     }
 
     function stop() {
+        generation += 1;
         running.value = false;
         window.clearTimeout(timerId);
+        timerId = 0;
         window.clearTimeout(emitTimer);
+        emitTimer = 0;
+        clearMetadataWait(false);
         cancelAnimationFrame(rafId);
+        rafId = 0;
         if (stream) {
-            stream.getTracks().forEach((t) => t.stop());
+            stream.getTracks().forEach((t) => {
+                try { t.stop(); } catch { /* zaten kapalı */ }
+            });
             stream = null;
+        }
+        if (lastVideoEl && lastVideoEl.srcObject) {
+            try { lastVideoEl.srcObject = null; } catch { /* zaten kapalı */ }
         }
         setTorch(false);
         detector = null;
+        fallbackErrors = 0;
         onDetectCb = null;
+    }
+
+    function retry() {
+        if (!lastVideoEl) return false;
+        return start(lastVideoEl, lastOnDetect);
     }
 
     async function setTorch(on) {
@@ -202,7 +396,7 @@ export function useBarcodeScanner() {
         const track = stream.getVideoTracks()[0];
         if (!track) return false;
         try {
-            const caps = track.getCapabilities ? track.getCapabilities() : {};
+            const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
             if (!caps.torch) return false;
             await track.applyConstraints({ advanced: [{ torch: !!on }] });
             torchOn.value = !!on;
@@ -216,7 +410,10 @@ export function useBarcodeScanner() {
         return setTorch(!torchOn.value);
     }
 
-    return { running, torchOn, canTorch, lastCode, error, usingFallback, start, stop, setTorch, toggleTorch, isScannerSupported };
+    return {
+        running, torchOn, canTorch, lastCode, error, usingFallback,
+        start, stop, retry, setTorch, toggleTorch, isScannerSupported,
+    };
 }
 
 // Barkod → ürün: tek API araması + kısa ömürlü lokal önbellek.

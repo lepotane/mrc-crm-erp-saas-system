@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Api\V1\Concerns\PresentsPaginator;
 use App\Http\Controllers\Api\V1\Concerns\ResolvesTenant;
 use App\Http\Controllers\Controller;
 use App\Models\Currency;
@@ -9,13 +10,15 @@ use App\Models\Document;
 use App\Models\Party;
 use App\Models\Payment;
 use App\Support\ReportCache;
+use Dedoc\Scramble\Attributes\BodyParameter;
+use Dedoc\Scramble\Attributes\Response;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class PartyController extends Controller
 {
+    use PresentsPaginator;
     use ResolvesTenant;
-    use \App\Http\Controllers\Api\V1\Concerns\PresentsPaginator;
 
     /**
      * Cari hesapları listele (ara, tipe göre süzgeç, sayfalı)
@@ -66,34 +69,34 @@ class PartyController extends Controller
     /**
      * Yeni cari hesap aç: müşteri veya tedarikçi, kod otomatik üretilir
      */
-    #[\Dedoc\Scramble\Attributes\Response(
+    #[Response(
         status: 201,
         type: 'array{message: string|null, party: array{id: int, company_id: int, type: string, code: string, name: string, tax_number: string|null, phone: string|null, email: string|null, address: string|null, city: string|null, currency_code: string, opening_balance: string, credit_limit: string|null, notes: string|null, is_active: bool, contacts_count: int|null, created_at: string, contacts: array}}',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'name', description: 'Cari adı (zorunlu)', required: true, type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(name: 'name', description: 'Cari adı (zorunlu)', required: true, type: 'string')]
+    #[BodyParameter(
         name: 'type',
         description: 'customer | supplier | both — boşsa customer',
         type: 'string',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'tax_number', description: 'Vergi / TC kimlik numarası', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'phone', description: 'Telefon', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'email', description: 'E-posta', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'address', description: 'Adres', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'city', description: 'Şehir', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(name: 'tax_number', description: 'Vergi / TC kimlik numarası', type: 'string')]
+    #[BodyParameter(name: 'phone', description: 'Telefon', type: 'string')]
+    #[BodyParameter(name: 'email', description: 'E-posta', type: 'string')]
+    #[BodyParameter(name: 'address', description: 'Adres', type: 'string')]
+    #[BodyParameter(name: 'city', description: 'Şehir', type: 'string')]
+    #[BodyParameter(
         name: 'currency_code',
         description: 'TRY | USD | EUR — boşsa firmanın para birimi',
         type: 'string',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(
         name: 'opening_balance',
         description: 'Açılış bakiyesi (pozitif = bizim alacağımız)',
         type: 'float',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'credit_limit', description: 'Kredi limiti', type: 'float')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'notes', description: 'Not', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'is_active', description: 'Pasife almak için false', type: 'bool')]
+    #[BodyParameter(name: 'credit_limit', description: 'Kredi limiti', type: 'float')]
+    #[BodyParameter(name: 'notes', description: 'Not', type: 'string')]
+    #[BodyParameter(name: 'is_active', description: 'Pasife almak için false', type: 'bool')]
     public function store(Request $request)
     {
         $companyId = $this->tenantId($request);
@@ -110,7 +113,10 @@ class PartyController extends Controller
         ReportCache::bump($companyId);
 
         // DB varsayılanları (currency_code vb.) modele yansımalı
-        return response()->json(['party' => $this->present($party->refresh())], 201);
+        return response()->json([
+            'message' => __('Cari oluşturuldu.'),
+            'party' => $this->present($party->refresh()),
+        ], 201);
     }
 
     /**
@@ -132,30 +138,30 @@ class PartyController extends Controller
      *
      * @response array{party: array{id: int, company_id: int, type: string, code: string, name: string, tax_number: string, phone: string, email: string, address: string|null, city: string, currency_code: string, opening_balance: string, credit_limit: string|null, notes: string|null, is_active: bool, contacts_count: int|null, created_at: string, contacts: array<int, array{id: int, name: string, title: string|null, phone: string, email: string|null, is_primary: bool}>}}
      */
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'name', description: 'Cari adı (zorunlu)', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(name: 'name', description: 'Cari adı (zorunlu)', type: 'string')]
+    #[BodyParameter(
         name: 'type',
         description: 'customer | supplier | both — boşsa customer',
         type: 'string',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'tax_number', description: 'Vergi / TC kimlik numarası', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'phone', description: 'Telefon', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'email', description: 'E-posta', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'address', description: 'Adres', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'city', description: 'Şehir', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(name: 'tax_number', description: 'Vergi / TC kimlik numarası', type: 'string')]
+    #[BodyParameter(name: 'phone', description: 'Telefon', type: 'string')]
+    #[BodyParameter(name: 'email', description: 'E-posta', type: 'string')]
+    #[BodyParameter(name: 'address', description: 'Adres', type: 'string')]
+    #[BodyParameter(name: 'city', description: 'Şehir', type: 'string')]
+    #[BodyParameter(
         name: 'currency_code',
         description: 'TRY | USD | EUR — boşsa firmanın para birimi',
         type: 'string',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(
+    #[BodyParameter(
         name: 'opening_balance',
         description: 'Açılış bakiyesi (pozitif = bizim alacağımız)',
         type: 'float',
     )]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'credit_limit', description: 'Kredi limiti', type: 'float')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'notes', description: 'Not', type: 'string')]
-    #[\Dedoc\Scramble\Attributes\BodyParameter(name: 'is_active', description: 'Pasife almak için false', type: 'bool')]
+    #[BodyParameter(name: 'credit_limit', description: 'Kredi limiti', type: 'float')]
+    #[BodyParameter(name: 'notes', description: 'Not', type: 'string')]
+    #[BodyParameter(name: 'is_active', description: 'Pasife almak için false', type: 'bool')]
     public function update(Request $request, Party $party)
     {
         $this->authorizeParty($request, $party);
@@ -182,7 +188,7 @@ class PartyController extends Controller
         $linked = Document::where('company_id', $party->company_id)
             ->where('party_id', $party->id)->count()
             + Payment::where('company_id', $party->company_id)
-            ->where('party_id', $party->id)->count();
+                ->where('party_id', $party->id)->count();
 
         if ($linked > 0) {
             // Depo/ürün/hesap guard’larıyla aynı desen: üst düzey message (arayüz
@@ -216,7 +222,7 @@ class PartyController extends Controller
     /**
      * Cariye iletişim kişisi ekle
      */
-    #[\Dedoc\Scramble\Attributes\Response(
+    #[Response(
         status: 201,
         type: 'array{contact: array{id: int, name: string, title: string|null, phone: string, email: string|null, is_primary: bool}}',
     )]

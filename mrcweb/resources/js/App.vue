@@ -1,6 +1,67 @@
 <template>
     <RouterView />
 
+    <!-- EKRAN KİLİDİ: oturum öldürülmez, yalnızca arayüz kilitlenir.
+         z-[100] ile tüm banner/modal/prompt'lerin üstündedir; kapatma düğmesi
+         YOKTUR (kullanıcı PIN veya hesap şifresiyle açmak zorundadır). -->
+    <div
+        v-if="locked"
+        class="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0E17]/95 backdrop-blur-xl px-4"
+        role="dialog"
+        aria-modal="true"
+    >
+        <form
+            class="w-full max-w-sm rounded-2xl bg-[#131722] border border-white/10 shadow-[0_30px_90px_rgba(0,0,0,0.8)] p-6 sm:p-8 space-y-4"
+            @submit.prevent="submitUnlock"
+        >
+            <div class="flex items-center gap-3">
+                <div class="w-11 h-11 rounded-xl bg-[#B9FF66]/15 text-[#B9FF66] flex items-center justify-center shrink-0">
+                    <LockKeyhole class="w-5 h-5" />
+                </div>
+                <div class="min-w-0">
+                    <h2 class="text-lg font-black text-white tracking-tight">{{ $t('Ekran kilitli') }}</h2>
+                    <p class="text-xs text-[#94A3B8]">
+                        {{ $t('Oturumunuz güvende. Devam etmek için PIN veya hesap şifrenizi girin.') }}
+                    </p>
+                </div>
+            </div>
+
+            <p v-if="remaining > 0" class="text-xs font-bold text-[#FFAE7C]">
+                {{ $t('Çok fazla yanlış deneme. :count saniye sonra tekrar deneyin.', { count: remaining }) }}
+            </p>
+            <p v-if="unlockError" class="text-xs font-semibold text-[#FFA0A0]">{{ unlockError }}</p>
+
+            <label class="block">
+                <span class="text-[11px] font-bold text-[#94A3B8]">
+                    {{ usePassword ? $t('Hesap şifreniz') : $t('PIN kodunuz') }}
+                </span>
+                <input
+                    v-model="lockSecret"
+                    type="password"
+                    autocomplete="current-password"
+                    :placeholder="usePassword ? '••••••••' : '••••••'"
+                    :disabled="remaining > 0 || unlocking"
+                    class="mt-1 w-full px-3 py-2.5 bg-[#0F1420] border border-white/10 rounded-xl text-sm text-white tracking-[0.2em] text-center focus:outline-none focus:ring-2 focus:ring-[#B9FF66] disabled:opacity-50"
+                />
+            </label>
+
+            <button
+                type="submit"
+                :disabled="remaining > 0 || unlocking || !lockSecret"
+                class="w-full py-2.5 rounded-xl bg-[#B9FF66] text-[#131722] text-sm font-black hover:bg-[#a6f050] disabled:opacity-50 cursor-pointer"
+            >
+                {{ unlocking ? $t('Açılıyor...') : $t('Kilidi aç') }}
+            </button>
+            <button
+                type="button"
+                class="w-full py-1 text-xs font-bold text-[#94A3B8] hover:text-white cursor-pointer"
+                @click="usePassword = !usePassword; lockSecret = ''; unlockError = ''"
+            >
+                {{ usePassword ? $t('PIN ile aç') : $t('Şifremle aç') }}
+            </button>
+        </form>
+    </div>
+
     <!-- Bağlantı durumu: çevrimdışıyken uyarı, geri gelince bekleyen taslaklar -->
     <div
         v-if="!isOnline"
@@ -94,7 +155,8 @@
 <script setup>
 import { ref, provide, watch, onMounted, onUnmounted } from 'vue';
 import { RouterView } from 'vue-router';
-import { WifiOff, Wifi, X, BellRing } from 'lucide-vue-next';
+import { WifiOff, Wifi, X, BellRing, LockKeyhole } from 'lucide-vue-next';
+import { useScreenLock } from './composables/useScreenLock';
 import client from './api/client';
 import router from './router';
 import { useAuthStore } from './stores/auth';
@@ -118,6 +180,33 @@ import {
 usePwa();
 
 const authStore = useAuthStore();
+
+// Ekran kilidi katmanı: oturum korunur, yalnızca arayüz engellenir.
+const {
+    locked,
+    remaining,
+    error: unlockError,
+    start: startScreenLock,
+    stop: stopScreenLock,
+    unlock: unlockScreen,
+} = useScreenLock();
+const lockSecret = ref('');
+const usePassword = ref(false);
+const unlocking = ref(false);
+
+async function submitUnlock() {
+    if (unlocking.value || !lockSecret.value) return;
+    unlocking.value = true;
+    try {
+        const result = await unlockScreen(lockSecret.value);
+        if (result.ok) {
+            lockSecret.value = '';
+            usePassword.value = false;
+        }
+    } finally {
+        unlocking.value = false;
+    }
+}
 
 const drafts = ref([]);
 const draftsOpen = ref(false);
@@ -246,6 +335,7 @@ watch(isOnline, (online) => {
 });
 
 onMounted(() => {
+    startScreenLock();
     syncScope();
     notifyPermission.value = getNotifyPermission();
     if (authStore.token && !hasSeenNotifyPrompt() && notifyPermission.value === 'default') {
@@ -260,6 +350,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+    stopScreenLock();
     if (healthTimer) window.clearInterval(healthTimer);
     if (notifyPromptTimer) window.clearTimeout(notifyPromptTimer);
 });

@@ -183,4 +183,26 @@ class QuickSalesTest extends TestCase
             ]],
         ]), $this->a['headers'])->assertUnprocessable();
     }
+
+    public function test_yeni_olusturulan_cari_hizli_satta_kullanilabilir(): void
+    {
+        $h = $this->a['headers'];
+
+        // Arayüzde yeni cari açılır açılmaz POS'ta seçilebilir olmalı.
+        $newPartyId = $this->apiPost('/api/v1/parties', [
+            'name' => 'Yeni Pos Musterisi '.uniqid(),
+            'type' => 'customer',
+        ], $h)->assertCreated()->json('party.id');
+
+        $this->assertNotNull($newPartyId);
+
+        $this->apiPost('/api/v1/quick-sales', $this->satis([
+            'party_id' => $newPartyId,
+        ]), $h)->assertCreated();
+
+        $this->assertSame(1, Document::where('company_id', $this->a['company_id'])
+            ->where('party_id', $newPartyId)->count());
+        $this->assertSame(1, Payment::where('company_id', $this->a['company_id'])
+            ->where('party_id', $newPartyId)->count());
+    }
 }

@@ -37,6 +37,17 @@
             </div>
 
             <div class="px-4 pb-5 pt-2 space-y-2 bg-[#131722] rounded-t-3xl border-t border-white/10">
+                <div v-if="hasScannerError" class="p-2.5 rounded-xl bg-[#FFA0A0]/10 border border-[#FFA0A0]/40">
+                    <p class="text-xs font-semibold text-[#FFA0A0]">{{ scannerMessage }}</p>
+                    <p class="mt-1 text-[11px] text-[#94A3B8]">{{ $t('Kamerayı kullanamıyorsanız aşağıdan kodu elle yazabilirsiniz.') }}</p>
+                    <button
+                        type="button"
+                        class="mt-2 px-3 py-1.5 rounded-lg bg-white/10 text-[11px] font-bold text-[#B9FF66] hover:bg-white/15"
+                        @click="retryScan"
+                    >
+                        {{ $t('Tekrar dene') }}
+                    </button>
+                </div>
                 <p v-if="notice" class="text-xs font-semibold text-center" :class="noticeOk ? 'text-[#B9FF66]' : 'text-[#FFA0A0]'">{{ notice }}</p>
                 <div v-if="found" class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
                     <div class="min-w-0">
@@ -62,7 +73,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { X, Flashlight } from 'lucide-vue-next';
 import PillButton from './ui/PillButton.vue';
 import { useBarcodeScanner, resolveBarcode, isScannerSupported } from '../composables/useBarcodeScanner';
@@ -83,6 +94,30 @@ const found = ref(null);
 const notice = ref('');
 const noticeOk = ref(true);
 const looking = ref(false);
+
+// Kamera hata kodları -> kullanıcıya yapılabilir Türkçe açıklama.
+// TR'de eksik anahtar anahtarın kendisi olduğu için yeni metinler doğrudan görünür.
+const CAMERA_ERROR_MESSAGES = {
+    'camera-denied': 'Kamera izni verilmedi. Tarayıcı ayarlarından kamera iznine izin verin veya kodu elle girin.',
+    'camera-insecure': 'Kamera yalnız güvenli bağlantıda (HTTPS) çalışır. HTTPS ile açın veya kodu elle girin.',
+    'camera-not-found': 'Bu cihazda kullanılabilir kamera bulunamadı. Kamera bağlantısını kontrol edin veya kodu elle girin.',
+    'camera-busy': 'Başka bir uygulama kamerayı kullanıyor. Diğer uygulamayı kapatın veya kodu elle girin.',
+    'camera-play-failed': 'Kamera görüntüsü başlatılamadı. Tekrar deneyin veya kodu elle girin.',
+    'camera-timeout': 'Kamera görüntüsü zamanında gelmedi. Tekrar deneyin veya kodu elle girin.',
+    'scanner-fallback-failed': 'Barkod okuyucu başlatılamadı. Tekrar deneyin veya kodu elle girin.',
+    'camera-error': 'Kamera açılamadı. Tekrar deneyin veya kodu elle girin.',
+};
+
+const hasScannerError = computed(() => Object.prototype.hasOwnProperty.call(CAMERA_ERROR_MESSAGES, scanner.error.value));
+const scannerMessage = computed(() => t(
+    CAMERA_ERROR_MESSAGES[scanner.error.value] || CAMERA_ERROR_MESSAGES['camera-error'],
+));
+
+async function retryScan() {
+    notice.value = '';
+    if (!isScannerSupported()) return;
+    await scanner.retry();
+}
 
 async function onDetect(code) {
     await lookup(code, true);
@@ -148,14 +183,8 @@ watch(() => props.open, async (v) => {
         notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
         return;
     }
+    // Hata kodları scanner.error üzerinden reaktif olarak gösterilir (bkz. hasScannerError).
     await scanner.start(videoEl.value, onDetect);
-    if (scanner.error.value === 'camera-denied') {
-        noticeOk.value = false;
-        notice.value = t('Kamera izni verilmedi.');
-    } else if (scanner.error.value === 'camera-insecure') {
-        noticeOk.value = false;
-        notice.value = t('Kamera yalnız güvenli bağlantıda (HTTPS) çalışır.');
-    }
 });
 
 onBeforeUnmount(() => scanner.stop());

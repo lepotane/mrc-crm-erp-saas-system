@@ -568,8 +568,9 @@ async function fetchCounts() {
 }
 
 function refreshAll() {
-    fetchParties();
+    const partiesPromise = fetchParties();
     fetchCounts();
+    return partiesPromise;
 }
 
 function setType(v) {
@@ -624,14 +625,26 @@ async function submitCreate() {
     createErrors.value = {};
     createGeneralError.value = '';
     try {
-        await client.post('/parties', buildPayload(createForm));
+        const res = await client.post('/parties', buildPayload(createForm));
         closeCreate();
         Object.assign(createForm, {
             name: '', type: 'customer', tax_number: '', phone: '', email: '',
             address: '', city: '', currency_code: companySettings.value.currency_code, opening_balance: '', credit_limit: '', notes: '',
         });
         triggerSuccess(t('Cari hesap başarıyla oluşturuldu.'));
-        refreshAll();
+        // Yeni cari mevcut sayfada/filtrede görünmeyebilir (liste ada göre
+        // sıralı ve 20'şer sayfalı). Filtreleri sıfırlayıp ilk sayfaya dön,
+        // böylece oluşturulan kayıt listelenir.
+        page.value = 1;
+        search.value = '';
+        typeFilter.value = '';
+        await refreshAll();
+        // Ada göre sıralamada yeni cari ilk sayfaya düşmezse listede tut:
+        // backend'in döndürdüğü kaydı eksikse başa ekle.
+        const created = res.data?.party;
+        if (created && !parties.value.some((p) => p.id === created.id)) {
+            parties.value = [created, ...parties.value];
+        }
     } catch (err) {
         if (err.response?.status === 422) {
             createErrors.value = err.response.data?.errors || {};

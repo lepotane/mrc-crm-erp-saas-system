@@ -351,8 +351,11 @@
             </template>
 
             <template v-if="activeTab === 'guvenlik'">
-            <!-- İki faktörlü giriş : herkes kendi hesabını korur. -->
-            <TwoFactorCard />
+            <!-- Güvenlik: iki faktörlü giriş + kullanıcı bazlı ekran kilidi. -->
+            <div class="space-y-6">
+                <TwoFactorCard />
+                <ScreenLockCard />
+            </div>
             </template>
 
             <template v-if="activeTab === 'doviz'">
@@ -585,6 +588,7 @@ import ApiTokensCard from '../components/account/ApiTokensCard.vue';
 import PlanLimitsCard from '../components/account/PlanLimitsCard.vue';
 import PaymentSettingsCard from '../components/account/PaymentSettingsCard.vue';
 import TwoFactorCard from '../components/account/TwoFactorCard.vue';
+import ScreenLockCard from '../components/account/ScreenLockCard.vue';
 import CurrencyCard from '../components/account/CurrencyCard.vue';
 import ModulesCard from '../components/account/ModulesCard.vue';
 import DevicesCard from '../components/account/DevicesCard.vue';
