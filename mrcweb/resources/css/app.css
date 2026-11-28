@@ -191,36 +191,53 @@ html.theme-light .border-white\/\[0\.05\] {
    60 FPS GPU-HIZLANDIRMALI 3D PERSPEKTİF GEÇİŞLERİ & KART ANİMASYONLARI
    (Lag/donma yaratan CPU blur filtreleri kaldırıldı; %100 GPU transform3d)
    ========================================================================== */
-.perspective-stage {
-    perspective: 1400px;
-}
-
-.page-3d-enter-active {
-    transition:
-        opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1),
-        transform 0.38s cubic-bezier(0.16, 1, 0.3, 1);
-    transform-origin: center top;
-    will-change: transform, opacity;
-    backface-visibility: hidden;
-}
-
+/* Mobil / PWA: 3D transform içermeyen sade fade. Bazı mobil WebView'ler
+   transform tabanlı 'enter-from' klibini uygulamada takılıp sayfayı
+   aşağıda/küçülmüş bırakabiliyor. */
+.page-3d-enter-active,
 .page-3d-leave-active {
-    transition:
-        opacity 0.18s cubic-bezier(0.4, 0, 1, 1),
-        transform 0.2s cubic-bezier(0.4, 0, 1, 1);
-    transform-origin: center bottom;
-    will-change: transform, opacity;
-    backface-visibility: hidden;
+    transition: opacity 0.2s ease;
+    will-change: opacity;
 }
 
-.page-3d-enter-from {
-    opacity: 0;
-    transform: perspective(1400px) translate3d(0, 22px, -45px) rotateX(4deg) scale3d(0.98, 0.98, 1);
-}
-
+.page-3d-enter-from,
 .page-3d-leave-to {
     opacity: 0;
-    transform: perspective(1400px) translate3d(0, -14px, -30px) rotateX(-2.5deg) scale3d(0.985, 0.985, 1);
+}
+
+/* Masaüstü (lg+): tam GPU hızlandırmalı 3D geçiş korunur. */
+@media (min-width: 1024px) {
+    .perspective-stage {
+        perspective: 1400px;
+    }
+
+    .page-3d-enter-active {
+        transition:
+            opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+            transform 0.38s cubic-bezier(0.16, 1, 0.3, 1);
+        transform-origin: center top;
+        will-change: transform, opacity;
+        backface-visibility: hidden;
+    }
+
+    .page-3d-leave-active {
+        transition:
+            opacity 0.18s cubic-bezier(0.4, 0, 1, 1),
+            transform 0.2s cubic-bezier(0.4, 0, 1, 1);
+        transform-origin: center bottom;
+        will-change: transform, opacity;
+        backface-visibility: hidden;
+    }
+
+    .page-3d-enter-from {
+        opacity: 0;
+        transform: perspective(1400px) translate3d(0, 22px, -45px) rotateX(4deg) scale3d(0.98, 0.98, 1);
+    }
+
+    .page-3d-leave-to {
+        opacity: 0;
+        transform: perspective(1400px) translate3d(0, -14px, -30px) rotateX(-2.5deg) scale3d(0.985, 0.985, 1);
+    }
 }
 
 /* 3D Kart Etkileşimleri (Sıfır Layout Reflow, Saf GPU Katmanı) */

@@ -226,13 +226,13 @@
         <BarcodeScanner
             :open="scannerOpen"
             @close="scannerOpen = false"
-            @detected="onCameraBarcodeDetected"
+            @resolve="onCameraBarcodeResolved"
         />
     </div>
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch } from 'vue';
+import { reactive, ref, computed, watch, onBeforeUnmount } from 'vue';
 import PillButton from '../ui/PillButton.vue';
 import BarcodeScanner from '../BarcodeScanner.vue';
 import client from '../../api/client';
@@ -254,6 +254,9 @@ const props = defineProps({
     generalError: { type: String, default: '' },
     initial: { type: Object, default: null },
     partyLabelKey: { type: String, default: 'Müşteri' },
+    // Cari arama API'sinin type filtresi. Verilmezse etiketten çıkarılır
+    // ("Tedarikçi" → supplier, aksi halde customer) — mevcut çağıranlar değişmez.
+    partyType: { type: String, default: '' },
     showWarehouse: { type: Boolean, default: false },
     stockHintKey: { type: String, default: '' },
 });
@@ -278,6 +281,8 @@ const form = reactive({
 
 const partyQuery = ref('');
 const partyDropdownOpen = ref(false);
+const remoteParties = ref([]); // AJAX ile bulunan taze cariler (prop havuzuyla birleştirilir)
+let partySearchTimer = null;
 const scannerOpen = ref(false);
 const barcodeInput = ref('');
 const scanFeedback = ref('');
@@ -315,6 +320,13 @@ async function addProductByCode(rawCode) {
         return;
     }
 
+    addProductToLines(match);
+}
+
+/** Çözümlenmiş ürünü (elle kod veya kamera) belge satırlarına ekler. */
+function addProductToLines(match) {
+    if (!match) return;
+
     const existingLine = form.lines.find((l) => l.product_id === match.id);
     if (existingLine) {
         existingLine.quantity = (Number(existingLine.quantity) || 0) + 1;
@@ -345,15 +357,64 @@ async function addProductByCode(rawCode) {
     scanFeedback.value = t(':name belge satırlarına eklendi.', { name: match.name });
 }
 
-function onCameraBarcodeDetected(code) {
+/** BarcodeScanner `resolve` olayı ürün nesnesiyle gelir (id/name/barcode/sku). */
+function onCameraBarcodeResolved(product) {
     scannerOpen.value = false;
-    addProductByCode(code);
+    if (!product) return;
+    // Ürün tarayıcı tarafından zaten çözümlendi; ikinci bir API araması yapılmaz.
+    addProductToLines(product);
 }
+
+/* ---------- Cari arama (debounce + AJAX) ---------- */
+const effectivePartyType = computed(() => {
+    if (props.partyType) return props.partyType;
+    const label = (props.partyLabelKey || '').toLocaleLowerCase('tr');
+    return /tedarik|supplier|satıcı|vendor/.test(label) ? 'supplier' : 'customer';
+});
+
+function partyMatches(p, needle) {
+    return [p.name, p.code, p.phone, p.tax_number]
+        .some((v) => v && String(v).toLocaleLowerCase('tr').includes(needle));
+}
+
+function searchPartiesRemote(q) {
+    clearTimeout(partySearchTimer);
+    if (!q) {
+        remoteParties.value = [];
+        return;
+    }
+    partySearchTimer = setTimeout(async () => {
+        try {
+            const res = await client.get('/parties', {
+                params: { search: q, type: effectivePartyType.value, per_page: 20 },
+            });
+            remoteParties.value = res.data?.data || [];
+        } catch {
+            remoteParties.value = [];
+        }
+    }, 250);
+}
+
+watch(partyQuery, (v) => searchPartiesRemote(v.trim()));
+onBeforeUnmount(() => clearTimeout(partySearchTimer));
 
 const filteredParties = computed(() => {
     const q = partyQuery.value.trim().toLocaleLowerCase('tr');
-    if (!q) return props.parties.slice(0, 50);
-    return props.parties.filter((p) => (p.name || '').toLocaleLowerCase('tr').includes(q)).slice(0, 50);
+    const local = !q
+        ? props.parties.slice(0, 50)
+        : props.parties.filter((p) => partyMatches(p, q)).slice(0, 50);
+    if (!q || !remoteParties.value.length) return local;
+
+    // Taze AJAX sonuçları önce gelir; prop havuzundaki eski kayıtlar idsiz tekrar etmez.
+    const merged = remoteParties.value.slice();
+    const seen = new Set(merged.map((p) => p.id));
+    for (const p of local) {
+        if (p && !seen.has(p.id)) {
+            seen.add(p.id);
+            merged.push(p);
+        }
+    }
+    return merged.slice(0, 50);
 });
 
 const totals = computed(() => calcTotals(form.lines));

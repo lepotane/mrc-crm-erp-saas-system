@@ -9,8 +9,14 @@ const ACTIVITY_KEY = 'mrc_screen_lock_last_activity';
 const ENABLED_KEY = 'mrc_screen_lock_enabled';
 const TIMEOUT_KEY = 'mrc_screen_lock_timeout';
 
-const locked = ref(false);
-const enabled = ref(false);
+function hasToken() {
+    return typeof localStorage !== 'undefined' && !!localStorage.getItem('mrc_token');
+}
+
+// İlk açılışta oturum varsa katman AÇIK başlar — API cevabı beklenmez.
+// enabled varsayılan true: yükleme hatası "kilit kapalı" yanılsaması yaratmaz.
+const locked = ref(hasToken());
+const enabled = ref(true);
 const hasPin = ref(false);
 const timeoutMinutes = ref(15);
 const blockedUntil = ref(null); // ISO 8601 veya null
@@ -25,12 +31,13 @@ let idleTimer = 0;
 const listeners = [];
 
 function isGuest() {
-    return !localStorage.getItem('mrc_token');
+    return !hasToken();
 }
 
 function readActivity() {
     const raw = Number(localStorage.getItem(ACTIVITY_KEY));
-    return Number.isFinite(raw) && raw > 0 ? raw : Date.now();
+    // Kayıt yoksa "eski" kabul et; duvar saati değeri her aktivitede yazılır.
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 function persistEnabled() {
@@ -57,11 +64,10 @@ function applySettings(data) {
     blockedUntil.value = data.blocked_until || null;
     persistEnabled();
 
+    // Sunucu "kapalı" dese bile mevcut katman KALDIRILMAZ: kilit yalnızca
+    // başarılı PIN/şifreyle açılır. Kapatma profildeki açık kullanıcı eylemidir.
     if (blockedUntil.value && Date.parse(blockedUntil.value) > Date.now()) {
         locked.value = true;
-    } else if (!enabled.value) {
-        // Sunucu kilidi kapalı diyorsa katman kalkar (ör. başka sekmede kapatıldı).
-        locked.value = false;
     }
 }
 
@@ -74,7 +80,8 @@ async function refreshSettings() {
         applySettings(data);
         return data;
     } catch {
-        // Ağ hatası veya oturum kapalı: sessizce yerel durumu koru.
+        // Ağ hatası / 403: son bilinen ayarları koru. enabled=true varsayılanı
+        // nedeniyle hata "kilit kapalı" gibi görünmez.
         return null;
     } finally {
         loading.value = false;
@@ -160,12 +167,12 @@ function onActivity() {
 
 function onVisibility() {
     if (document.visibilityState === 'visible') {
-        // Sekme arka planda uzun süre kaldıysa saklanan son etkinliğe bak.
+        // Arka planda geçen süre sayaca dahildir: saklanan son etkinliği oku.
         lastActivity.value = readActivity();
         tick();
-    } else {
-        touch();
     }
+    // Gizlenince touch() YAPILMAZ; aksi halde sayaç her arka plan geçişinde
+    // sıfırlanırdı. setInterval çalışmaya devam eder, dönünce tick() karar verir.
 }
 
 function start() {
@@ -175,8 +182,8 @@ function start() {
     lastActivity.value = readActivity();
     const cachedTimeout = Number(localStorage.getItem(TIMEOUT_KEY));
     if (cachedTimeout >= 1 && cachedTimeout <= 240) timeoutMinutes.value = cachedTimeout;
-    // Yenileme sonrası API cevabı beklenmeden süre aşımı uygulanır.
-    if (localStorage.getItem(ENABLED_KEY) === '1' && isIdle()) locked.value = true;
+    // API cevabı beklenmeden, oturum varsa ilk açılışta kilit uygulanır.
+    if (!isGuest()) locked.value = true;
 
     const events = ['mousemove', 'keydown', 'touchstart', 'pointerdown'];
     events.forEach((name) => {

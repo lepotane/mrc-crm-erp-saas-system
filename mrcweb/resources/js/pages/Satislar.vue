@@ -222,7 +222,11 @@ const fromDate = ref('');
 const toDate = ref('');
 let searchTimer = null;
 let docsReq = 0;
-onUnmounted(() => clearTimeout(searchTimer));
+onUnmounted(() => {
+    clearTimeout(searchTimer);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('focus', onWindowFocus);
+});
 
 const parties = ref([]);
 const products = ref([]);
@@ -362,6 +366,15 @@ async function fetchLookups() {
     } catch { /* liste yine de çalışır */ }
 }
 
+// Hızlı Satış / Cari sayfasında yeni kayıt oluşturulup geri dönüldüğünde
+// formun kullandığı cari-ürün havuzu bayat kalmasın.
+function onVisibilityChange() {
+    if (document.visibilityState === 'visible') fetchLookups();
+}
+function onWindowFocus() {
+    fetchLookups();
+}
+
 // --- Yeni / düzenle ---
 const showForm = ref(false);
 const formMode = ref('create');
@@ -371,6 +384,7 @@ const formErrors = ref({});
 const formGeneralError = ref('');
 
 function openCreate() {
+    fetchLookups(); // form açılırken cari/ürün listelerini tazele
     formMode.value = 'create';
     editingDoc.value = null;
     formErrors.value = {};
@@ -577,6 +591,8 @@ onMounted(() => {
     fetchDocs();
     fetchKpi();
     fetchLookups();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
 
     // Hızlı aramadan derin bağlantı: ?serial=FT-26-00001 → belge çekmecede açılır.
     const seri = typeof route.query.serial === 'string' ? route.query.serial.trim() : '';

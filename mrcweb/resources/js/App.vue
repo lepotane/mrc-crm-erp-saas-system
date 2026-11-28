@@ -189,6 +189,8 @@ const {
     start: startScreenLock,
     stop: stopScreenLock,
     unlock: unlockScreen,
+    lockNow,
+    refreshSettings,
 } = useScreenLock();
 const lockSecret = ref('');
 const usePassword = ref(false);
@@ -327,7 +329,15 @@ async function pollIntegrationHealth() {
 
 watch(
     () => [authStore.token, authStore.company?.id, authStore.user?.id],
-    syncScope,
+    ([token], [previousToken] = []) => {
+        syncScope();
+        if (!token) return;
+        // Token yeni geldiyse (giriş/oturum değişimi) kilit anında devreye girer.
+        if (token !== previousToken) lockNow();
+        // Firma/kullanıcı değişince de sunucu ayarları yenilenir; hata durumunda
+        // composable son bilinen değeri korur.
+        refreshSettings();
+    },
 );
 
 watch(isOnline, (online) => {

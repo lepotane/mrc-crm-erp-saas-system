@@ -51,7 +51,7 @@
             <PillNav />
 
             <!-- Bekleyen davetler & Firma Durum Uyarıları -->
-            <main class="flex-1 p-4 sm:p-6 lg:p-8 perspective-stage overflow-x-hidden">
+            <main class="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-hidden" :class="perspectiveClass">
                 <!-- Firma Durum / Lisans Süresi Uyarı Bandı -->
                 <div
                     v-if="companyAlert"
@@ -96,7 +96,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue';
+import { computed, ref, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { BellRing, X, AlertTriangle } from 'lucide-vue-next';
 import { useAuthStore } from '../stores/auth';
@@ -111,6 +111,15 @@ const router = useRouter();
 const authStore = useAuthStore();
 const notificationStore = useNotificationStore();
 useTheme();
+
+// 3D perspektif yalnızca masaüstünde (lg+) uygulanır. Mobil WebView'lerde
+// transform tabanlı geçişler 'enter-from' durumunda takılabiliyor.
+const isDesktop = ref(false);
+const perspectiveClass = computed(() => (isDesktop.value ? 'perspective-stage' : ''));
+let desktopMql = null;
+function syncDesktop(e) {
+    isDesktop.value = e.matches;
+}
 
 const companyAlert = computed(() => {
     const comp = authStore.company;
@@ -159,6 +168,12 @@ function openPopupNotification(popup) {
 }
 
 onMounted(async () => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        desktopMql = window.matchMedia('(min-width: 1024px)');
+        isDesktop.value = desktopMql.matches;
+        if (desktopMql.addEventListener) desktopMql.addEventListener('change', syncDesktop);
+        else desktopMql.addListener(syncDesktop);
+    }
     if (authStore.token && !authStore.user) {
         await authStore.fetchMe();
     }
@@ -172,5 +187,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
     notificationStore.stopPolling();
+    if (desktopMql) {
+        if (desktopMql.removeEventListener) desktopMql.removeEventListener('change', syncDesktop);
+        else desktopMql.removeListener(syncDesktop);
+    }
 });
 </script>

@@ -164,8 +164,6 @@
                 {{ $t('Satışı Bitir') }} · {{ formatMoney(totals.grand, posCcy) }}
             </PillButton>
             <p v-if="!partyId" class="text-[11px] text-[#64748B] mt-2">{{ $t('Önce müşteri seçin.') }}</p>
-
-        <BarcodeScanner :open="scanOpen" :auto-add="true" @resolve="addLine" @close="scanOpen = false" />
         </Card>
 
         <!-- Sonuç + fiş -->
@@ -200,6 +198,9 @@
                 <PillButton size="sm" variant="ghost" :loading="printing === 'bridge'" :disabled="!bridgeKey" @click="printBridge">{{ $t('Yazıcıya gönder') }}</PillButton>
             </div>
         </Card>
+
+        <!-- Tarayıcı kök seviyede her zaman mount edilir: sepet boşken de barkod okutulabilir. -->
+        <BarcodeScanner :open="scanOpen" :auto-add="true" @resolve="addLine" @close="scanOpen = false" />
     </div>
 </template>
 

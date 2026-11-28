@@ -1567,6 +1567,7 @@
   "Ekran kilidi ayarları güncellenemedi.": "Screen lock settings could not be updated.",
   "Ekran kilidi durumu yüklenemedi.": "Screen lock status could not be loaded.",
   "Şimdi kilitle": "Lock now",
+  "Ekranı kilitle": "Lock screen",
   "Kısayol: Ctrl/Cmd + Shift + L": "Shortcut: Ctrl/Cmd + Shift + L",
   "Varsayılan PIN 123456 atandı. Güvenlik için hemen değiştirin.": "The default PIN 123456 was assigned. Change it now for security.",
   "Otomatik kilitleme süresi": "Auto-lock timeout",
