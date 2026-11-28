@@ -8,14 +8,29 @@ import { t } from '../i18n';
 const ACTIVITY_KEY = 'mrc_screen_lock_last_activity';
 const ENABLED_KEY = 'mrc_screen_lock_enabled';
 const TIMEOUT_KEY = 'mrc_screen_lock_timeout';
+// sessionStorage: sekme/kapama ile silinir, sayfa yenilemesinde KALIR.
+// Böylece "yenileme" ile "uygulamayı yeniden açma" birbirinden ayrılır.
+const SESSION_KEY = 'mrc_screen_lock_session_active';
+
+function isWarmReload() {
+    try { return sessionStorage.getItem(SESSION_KEY) === '1'; } catch { return false; }
+}
+
+function markSessionUnlocked() {
+    try { sessionStorage.setItem(SESSION_KEY, '1'); } catch { /* sessiz */ }
+}
+
+function clearSessionUnlocked() {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch { /* sessiz */ }
+}
 
 function hasToken() {
     return typeof localStorage !== 'undefined' && !!localStorage.getItem('mrc_token');
 }
 
-// İlk açılışta oturum varsa katman AÇIK başlar — API cevabı beklenmez.
-// enabled varsayılan true: yükleme hatası "kilit kapalı" yanılsaması yaratmaz.
-const locked = ref(hasToken());
+// Katman start() içinde karar verir: yenileme değilse (yeni açılış) kilitli,
+// aynı oturumda sayfa yenilemede açık. enabled varsayılan true.
+const locked = ref(false);
 const enabled = ref(true);
 const hasPin = ref(false);
 const timeoutMinutes = ref(15);
@@ -91,6 +106,7 @@ async function refreshSettings() {
 function lockNow() {
     if (isGuest()) return;
     locked.value = true;
+    clearSessionUnlocked();
     error.value = '';
     lastActivity.value = Date.now();
     localStorage.setItem(ACTIVITY_KEY, String(lastActivity.value));
@@ -112,6 +128,7 @@ async function unlock(secret) {
         });
         if (res.data?.ok) {
             locked.value = false;
+            markSessionUnlocked();
             error.value = '';
             blockedUntil.value = null;
             remaining.value = 0;
@@ -182,8 +199,8 @@ function start() {
     lastActivity.value = readActivity();
     const cachedTimeout = Number(localStorage.getItem(TIMEOUT_KEY));
     if (cachedTimeout >= 1 && cachedTimeout <= 240) timeoutMinutes.value = cachedTimeout;
-    // API cevabı beklenmeden, oturum varsa ilk açılışta kilit uygulanır.
-    if (!isGuest()) locked.value = true;
+    // Yeni uygulama açılışı → kilit. Aynı sekmede sayfa yenileme → kilit yok.
+    locked.value = !isGuest() && !isWarmReload();
 
     const events = ['mousemove', 'keydown', 'touchstart', 'pointerdown'];
     events.forEach((name) => {
