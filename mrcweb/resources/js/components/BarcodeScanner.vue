@@ -26,7 +26,7 @@
             </div>
 
             <div class="relative grow flex items-center justify-center overflow-hidden">
-                <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted></video>
+                <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted autoplay></video>
                 <div class="relative w-64 h-40 rounded-2xl border-2 border-[#B9FF66] shadow-[0_0_30px_rgba(185,255,102,0.35)]">
                     <span class="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-[#B9FF66] rounded-tl-xl"></span>
                     <span class="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-[#B9FF66] rounded-tr-xl"></span>
@@ -67,16 +67,31 @@
                     />
                     <PillButton size="sm" variant="ghost" :loading="looking" @click="lookupManual">{{ $t('Bul') }}</PillButton>
                 </div>
+                <input
+                    ref="photoInput"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    class="hidden"
+                    @change="scanPhoto"
+                />
+                <button
+                    type="button"
+                    class="w-full px-3 py-2 rounded-xl bg-white/5 text-[11px] font-bold text-[#B9FF66] hover:bg-white/10"
+                    @click="photoInput?.click()"
+                >
+                    {{ $t('Fotoğraf çekip oku') }}
+                </button>
             </div>
         </div>
     </Teleport>
 </template>
 
 <script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue';
 import { X, Flashlight } from 'lucide-vue-next';
 import PillButton from './ui/PillButton.vue';
-import { useBarcodeScanner, resolveBarcode, isScannerSupported } from '../composables/useBarcodeScanner';
+import { useBarcodeScanner, resolveBarcode, isScannerSupported, decodeImage } from '../composables/useBarcodeScanner';
 import { formatMoney } from '../utils/format';
 import { t } from '../i18n';
 
@@ -89,6 +104,7 @@ const emit = defineEmits(['close', 'resolve']);
 
 const scanner = useBarcodeScanner();
 const videoEl = ref(null);
+const photoInput = ref(null);
 const manual = ref('');
 const found = ref(null);
 const notice = ref('');
@@ -116,7 +132,11 @@ const scannerMessage = computed(() => t(
 async function retryScan() {
     notice.value = '';
     if (!isScannerSupported()) return;
-    await scanner.retry();
+    await nextTick();
+    // Teleport + v-if nedeniyle video elementi bir sonraki tick'te DOM'a girer.
+    if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
+    if (!videoEl.value) return;
+    await scanner.start(videoEl.value, onDetect);
 }
 
 async function onDetect(code) {
@@ -159,6 +179,28 @@ async function lookupManual() {
     manual.value = '';
 }
 
+async function scanPhoto(event) {
+    const file = event?.target?.files?.[0];
+    if (!file) return;
+    notice.value = '';
+    looking.value = true;
+    try {
+        const code = await decodeImage(file);
+        if (!code) {
+            noticeOk.value = false;
+            notice.value = t('Fotoğrafta barkod okunamadı. Elle kod yazabilirsiniz.');
+            return;
+        }
+        await lookup(code, true);
+    } catch {
+        noticeOk.value = false;
+        notice.value = t('Fotoğraf okunamadı. Elle kod yazabilirsiniz.');
+    } finally {
+        looking.value = false;
+        if (event?.target) event.target.value = '';
+    }
+}
+
 function confirm(product) {
     emit('resolve', product);
     found.value = null;
@@ -178,14 +220,23 @@ watch(() => props.open, async (v) => {
     found.value = null;
     notice.value = '';
     manual.value = '';
+    // Teleport içindeki video bir sonraki DOM güncellemesinde oluşur;
+    // 'pre' flush ile videoEl-null kalır ve kamera hiç açılmaz.
+    await nextTick();
+    if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
     if (!isScannerSupported()) {
         noticeOk.value = false;
         notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
         return;
     }
+    if (!videoEl.value) {
+        noticeOk.value = false;
+        notice.value = t('Kamera görüntüsü hazırlanamadı. Fotoğraf çekip okuyabilir veya kodu elle yazabilirsiniz.');
+        return;
+    }
     // Hata kodları scanner.error üzerinden reaktif olarak gösterilir (bkz. hasScannerError).
     await scanner.start(videoEl.value, onDetect);
-});
+}, { flush: 'post' });
 
 onBeforeUnmount(() => scanner.stop());
 

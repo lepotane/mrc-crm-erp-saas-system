@@ -434,3 +434,75 @@ export async function resolveBarcode(code, { ttlMs = CACHE_TTL_MS } = {}) {
 export function clearBarcodeCache() {
     cache.clear();
 }
+
+// Fotoğraftan barkod okuma: iOS/Android PWA'da getUserMedia izin/otomatik oynatma
+// sorunlarına karşı güvenli yedek. Kamera açılamıyorsa kullanıcı fotoğraf çeker.
+let zxingModulePromise = null;
+
+async function ensureZxing() {
+    if (!zxingModulePromise) {
+        zxingModulePromise = (async () => {
+            const mod = await import('zxing-wasm/reader');
+            const { default: wasmUrl } = await import('zxing-wasm/reader/zxing_reader.wasm?url');
+            if (typeof mod.setZXingModuleOverrides === 'function') {
+                mod.setZXingModuleOverrides({ locateFile: () => wasmUrl });
+            }
+            if (typeof mod.prepareZXingModule === 'function') await mod.prepareZXingModule();
+            return mod;
+        })().catch((err) => {
+            zxingModulePromise = null;
+            throw err;
+        });
+    }
+    return zxingModulePromise;
+}
+
+export async function decodeImage(file) {
+    if (!file) return '';
+
+    let bitmap = null;
+    try {
+        bitmap = typeof createImageBitmap === 'function'
+            ? await createImageBitmap(file)
+            : await new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error('image-load'));
+                img.src = URL.createObjectURL(file);
+            });
+    } catch {
+        return '';
+    }
+
+    const width = bitmap.width || bitmap.naturalWidth || 0;
+    const height = bitmap.height || bitmap.naturalHeight || 0;
+    if (!width || !height) return '';
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    // Native BarcodeDetector varsa önce onu dene (hızlı ve güvenilir).
+    if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+        try {
+            const detector = new window.BarcodeDetector({ formats: NATIVE_FORMATS });
+            const codes = await detector.detect(canvas);
+            const raw = codes?.[0]?.rawValue || '';
+            if (raw) return String(raw);
+        } catch { /* zxing'e düş */ }
+    }
+
+    try {
+        const zxing = await ensureZxing();
+        const imageData = ctx.getImageData(0, 0, width, height);
+        const results = await zxing.readBarcodesFromImageData(imageData, {
+            formats: ['EAN-13', 'EAN-8', 'Code128', 'Code39', 'ITF', 'UPC-A', 'UPC-E', 'QRCode'],
+            tryHarder: true,
+        });
+        return results?.[0]?.text ? String(results[0].text) : '';
+    } catch {
+        return '';
+    }
+}
