@@ -1,7 +1,8 @@
 <!--
     Hızlı satış — POS . Mobil öncelikli: ürün ara/barkodla ekle, sepet,
-    indirim, ödeme yöntemi, para üstü. "Satışı Bitir" → satış siparişi (taslak);
-    "Faturalandır" → fatura + stok + tahsilat tek transaction'da.
+    indirim, ödeme yöntemi, para üstü. "Satışı Bitir" → kesilmiş fatura +
+    stok çıkışı + tahsilat + fiş TEK transaction'da. "Faturalandır" yalnızca
+    resmileştirme damgasıdır (yeni stok/tahsilat/belge yok).
     Fiş: termal (80/58 mm) veya A5 PDF indirilir; mobilde paylaşım sayfası açılır.
 -->
 <template>
@@ -178,17 +179,17 @@
             </p>
         </Card>
 
-        <!-- Sonuç: sipariş → faturalandır; fatura → fiş işlemleri -->
+        <!-- Sonuç: satış anında fiş hazır; resmileştirme yalnızca damga -->
         <Card v-if="sale" rounded="2xl" padding="md">
             <div class="text-center py-2">
                 <p class="text-sm font-bold text-[#B9FF66]">
-                    {{ $t(isSalesOrder ? 'Satış siparişi oluşturuldu' : 'Satış tamamlandı.') }}
+                    {{ $t('Satış tamamlandı.') }}
                 </p>
                 <p class="text-xs text-[#94A3B8] mt-1">{{ sale.document.serial }} · {{ formatMoney(sale.document.grand_total, sale.document.currency_code) }}</p>
-                <p v-if="!isSalesOrder && saleChange > 0" class="text-2xl font-black text-white mt-1">{{ $t('Para üstü') }}: {{ formatMoney(saleChange, sale.document.currency_code) }}</p>
+                <p v-if="saleChange > 0" class="text-2xl font-black text-white mt-1">{{ $t('Para üstü') }}: {{ formatMoney(saleChange, sale.document.currency_code) }}</p>
             </div>
             <PillButton
-                v-if="isSalesOrder"
+                v-if="!formalized"
                 class="mt-3 w-full"
                 variant="primary"
                 size="lg"
@@ -198,37 +199,38 @@
             >
                 {{ $t('Faturalandır') }} · {{ formatMoney(sale.document.grand_total, sale.document.currency_code) }}
             </PillButton>
-            <template v-if="!isSalesOrder">
-                <div class="flex flex-wrap items-end gap-2 mt-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Çıktı dili') }}</label>
-                        <select v-model="receiptLang" class="px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
-                            <option value="tr">TR</option>
-                            <option value="en">EN</option>
-                        </select>
-                    </div>
-                    <PillButton size="sm" variant="primary" :loading="printing === '80'" @click="printReceipt('80')">{{ $t('Fiş yazdır (80 mm)') }}</PillButton>
-                    <PillButton size="sm" variant="ghost" :loading="printing === '58'" @click="printReceipt('58')">{{ $t('58 mm') }}</PillButton>
-                    <PillButton size="sm" variant="ghost" :loading="printing === 'a5'" @click="printReceipt('a5')">A5 PDF</PillButton>
-                    <button type="button" @click="shareReceipt" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Paylaş') }}</button>
+            <div v-else class="mt-3 w-full rounded-xl bg-[#B9FF66]/15 border border-[#B9FF66]/40 py-2.5 text-center text-sm font-bold text-[#B9FF66]">
+                ✓ {{ $t('Resmileştirildi') }}
+            </div>
+            <div class="flex flex-wrap items-end gap-2 mt-3">
+                <div>
+                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Çıktı dili') }}</label>
+                    <select v-model="receiptLang" class="px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                        <option value="tr">TR</option>
+                        <option value="en">EN</option>
+                    </select>
                 </div>
-                <div v-if="bridges.length" class="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-white/[0.08]">
-                    <div class="grow min-w-[140px]">
-                        <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Köprü yazıcısı') }}</label>
-                        <select v-model="bridgeKey" class="w-full px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
-                            <option value="">{{ $t('Seçiniz') }}</option>
-                            <option v-for="b in bridges" :key="b.device + b.printer" :value="b.device + '|' + b.printer">{{ b.device }} → {{ b.printer }}</option>
-                        </select>
-                    </div>
-                    <PillButton size="sm" variant="ghost" :loading="printing === 'bridge'" :disabled="!bridgeKey" @click="printBridge">{{ $t('Yazıcıya gönder') }}</PillButton>
+                <PillButton size="sm" variant="primary" :loading="printing === '80'" @click="printReceipt('80')">{{ $t('Fiş yazdır (80 mm)') }}</PillButton>
+                <PillButton size="sm" variant="ghost" :loading="printing === '58'" @click="printReceipt('58')">{{ $t('58 mm') }}</PillButton>
+                <PillButton size="sm" variant="ghost" :loading="printing === 'a5'" @click="printReceipt('a5')">A5 PDF</PillButton>
+                <button type="button" @click="shareReceipt" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Paylaş') }}</button>
+            </div>
+            <div v-if="bridges.length" class="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-white/[0.08]">
+                <div class="grow min-w-[140px]">
+                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Köprü yazıcısı') }}</label>
+                    <select v-model="bridgeKey" class="w-full px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                        <option value="">{{ $t('Seçiniz') }}</option>
+                        <option v-for="b in bridges" :key="b.device + b.printer" :value="b.device + '|' + b.printer">{{ b.device }} → {{ b.printer }}</option>
+                    </select>
                 </div>
-            </template>
+                <PillButton size="sm" variant="ghost" :loading="printing === 'bridge'" :disabled="!bridgeKey" @click="printBridge">{{ $t('Yazıcıya gönder') }}</PillButton>
+            </div>
             <div class="flex justify-end mt-3">
                 <button type="button" @click="reset" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Yeni satış') }}</button>
             </div>
         </Card>
 
-        <!-- Kısa başarı bildirimi (faturalandırma sonrası) -->
+        <!-- Kısa başarı bildirimi (resmileştirme sonrası) -->
         <div
             v-if="toast"
             role="status"
@@ -282,8 +284,8 @@ const bridges = ref([]);
 const bridgeKey = ref('');
 const receiptLang = ref('tr');
 
-// store() yalnız sipariş açar; fiş işlemleri yalnız fatura sonrası görünür.
-const isSalesOrder = computed(() => sale.value?.document?.type === 'sales_order');
+// Satış anında fatura + fiş hazırdır; resmileştirme yalnızca metadata damgasıdır.
+const formalized = computed(() => sale.value?.document?.channel_meta?.formalized === true);
 
 function showToast(text) {
     toast.value = text;
@@ -541,7 +543,7 @@ async function submit() {
 }
 
 async function invoiceSale() {
-    if (invoicing.value || !sale.value?.document?.id) return;
+    if (invoicing.value || formalized.value || !sale.value?.document?.id) return;
     invoicing.value = true;
     error.value = '';
     try {
@@ -549,12 +551,12 @@ async function invoiceSale() {
         sale.value = res.data?.sale || sale.value;
         saleChange.value = Number(res.data?.change || 0);
         sale.value.receipt_pdf_url = res.data?.receipt_pdf_url ?? null;
-        showToast(res.data?.message || t('Satış faturalandırıldı.'));
+        showToast(res.data?.message || t('Satış faturası resmileştirildi.'));
     } catch (err) {
         const bag = err.response?.data?.errors || {};
         error.value = Object.values(bag).flat()[0]
             || err.response?.data?.message
-            || t('Satış faturalandırılamadı.');
+            || t('Satış faturası resmileştirilemedi.');
     } finally {
         invoicing.value = false;
     }
@@ -642,9 +644,8 @@ watch(
     [partyId, lines, method, tendered, bankAccountId],
     () => {
         if (!FORM_WATCH_ARMED || !sale.value || saving.value || invoicing.value) return;
-        // Faturalandırılmış bir fişin ekranını bozmamak için yalnız sipariş
-        // aşamasında form değişimi yeni satış sayılır.
-        if (!isSalesOrder.value) return;
+        // Satış anında fatura kesildiği için form değişimi her zaman yeni satış
+        // niyetidir; tamamlanmış fiş ekranı artık korunmaz.
         sale.value = null;
         saleChange.value = 0;
         formVersion.value += 1;
