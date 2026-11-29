@@ -376,9 +376,8 @@ const outstanding = computed(() => {
     return Math.max(0, round2(Number(sale.value.document.grand_total || 0) - paidTotal.value));
 });
 const showCollect = computed(() => isInformal.value && !formalized.value && outstanding.value > 0);
-// Eski kayıtlarda fatura satış anında kesilmiş olabilir; onlar için fiş hazırdır.
-const receiptReady = computed(() => !!sale.value?.receipt_pdf_url
-    && (formalized.value || sale.value?.document?.type === 'invoice'));
+// Satış fişinde de faturada da yazdırma yapılabilir.
+const receiptReady = computed(() => !!sale.value?.receipt_pdf_url);
 
 function methodLabel(value) {
     return methods.find((m) => m.value === value)?.label || value || '';

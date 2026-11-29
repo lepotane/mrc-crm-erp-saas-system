@@ -219,11 +219,11 @@ class QuickSaleController extends DocumentController
                     'document_status' => $documentStatus,
                 ] : null,
                 'document_status' => $documentStatus,
-                'receipt_pdf_url' => null,
+                'receipt_pdf_url' => '/api/v1/quick-sales/'.$sale->id.'/receipt.pdf',
                 'formalized' => false,
             ],
             'change' => $topChange,
-            'receipt_pdf_url' => null,
+            'receipt_pdf_url' => '/api/v1/quick-sales/'.$sale->id.'/receipt.pdf',
             'message' => __('Satış fişi oluşturuldu.'),
         ], 201);
     }
@@ -429,9 +429,15 @@ class QuickSaleController extends DocumentController
      */
     public function receipt(Request $request, Document $document)
     {
+        // Fiş hem resmî faturada hem de MRC'de oluşturulmuş gayriresmî satış
+        // fişinde yazdırılabilir. Tsoft siparişleri ve teklifler asla değil.
+        $isInformalSale = $document->type === Document::TYPE_SALES_ORDER
+            && $document->origin === 'mrc'
+            && in_array($document->status, ['confirmed', 'issued', 'partially_paid', 'paid'], true);
+
         abort_if(
             $document->company_id !== $this->tenantId($request)
-                || $document->type !== Document::TYPE_INVOICE,
+                || ! ($document->type === Document::TYPE_INVOICE || $isInformalSale),
             404,
             __('Belge bulunamadı.')
         );

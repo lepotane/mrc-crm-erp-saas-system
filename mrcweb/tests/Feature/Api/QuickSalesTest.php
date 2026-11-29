@@ -86,8 +86,9 @@ class QuickSalesTest extends TestCase
         $this->assertSame('mrc', Document::findOrFail($doc['id'])->origin);
         $this->assertFalse($sale['formalized']);
         $this->assertSame('confirmed', $sale['document_status']);
-        $this->assertNull($sale['receipt_pdf_url']);
-        $this->assertNull($res->json('receipt_pdf_url'));
+        // Satış fişinde de fiş yazdırılabilir (resmî fatura gerekmez).
+        $this->assertNotNull($sale['receipt_pdf_url']);
+        $this->assertNotNull($res->json('receipt_pdf_url'));
         $this->assertSame(10.0, (float) $res->json('change'));
 
         // Toplamlar sunucuda hesaplanır (2x100 + %20 KDV = 240).
@@ -212,26 +213,28 @@ class QuickSalesTest extends TestCase
             ->where('type', 'out')->count());
     }
 
-    public function test_satis_aninda_fis_url_yok_resmiletmede_alinir(): void
+    public function test_satis_fisi_ve_fatura_fisi_yazdirilabilir(): void
     {
         $res = $this->apiPost('/api/v1/quick-sales', $this->satis(['amount_tendered' => 250]), $this->a['headers'])
             ->assertCreated();
         $satisId = (int) $res->json('sale.document.id');
 
-        // Satış siparişi için fiş uçları kapalıdır.
-        $this->apiGet("/api/v1/quick-sales/{$satisId}/receipt.pdf", $this->a['headers'])->assertNotFound();
-
-        $fatura = $this->apiPost("/api/v1/quick-sales/{$satisId}/invoice", [], $this->a['headers'])->assertOk();
-        $faturaId = (int) $fatura->json('sale.document.id');
-
+        // Satış fişinde de fiş yazdırılır (resmî fatura şart değil).
         foreach (['80', 'a5'] as $boyut) {
-            $pdf = $this->apiGet("/api/v1/quick-sales/{$faturaId}/receipt.pdf?size={$boyut}&inline=1", $this->a['headers'])
+            $pdf = $this->apiGet("/api/v1/quick-sales/{$satisId}/receipt.pdf?size={$boyut}&inline=1", $this->a['headers'])
                 ->assertOk();
             $this->assertSame('application/pdf', $pdf->headers->get('Content-Type'));
             $this->assertStringStartsWith('%PDF', $pdf->getContent());
         }
 
-        $this->apiGet("/api/v1/quick-sales/{$faturaId}/receipt.pdf?size=99", $this->a['headers'])->assertStatus(422);
+        $fatura = $this->apiPost("/api/v1/quick-sales/{$satisId}/invoice", [], $this->a['headers'])->assertOk();
+        $faturaId = (int) $fatura->json('sale.document.id');
+
+        $pdf = $this->apiGet("/api/v1/quick-sales/{$faturaId}/receipt.pdf?size=80&inline=1", $this->a['headers'])
+            ->assertOk();
+        $this->assertStringStartsWith('%PDF', $pdf->getContent());
+
+        $this->apiGet("/api/v1/quick-sales/{$satisId}/receipt.pdf?size=99", $this->a['headers'])->assertStatus(422);
     }
 
     public function test_baska_firmanin_fisi_gorunmez(): void
