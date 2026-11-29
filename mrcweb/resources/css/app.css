@@ -40,14 +40,49 @@
     --shadow-neon: 0 0 24px rgba(185, 255, 102, 0.35);
 }
 
+/* ==========================================================================
+   UYGULAMA (PWA) — SABİT EKRAN
+   Sayfa hiçbir cihazda yakınlaştırılmaz, çift dokunuşla zoom olmaz,
+   üstteki adres çubuğu gizlenip gelince düzen kaymaz. Kaydırma yalnızca
+   içerik alanında (AppLayout <main>) yapılır; üst menü ve alt dock sabittir.
+   ========================================================================== */
+html,
+body {
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
 body {
     background-color: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    min-height: 100vh;
-    margin: 0;
+    /* Çift dokunuşla zoom'u engeller; diğer dokunma hareketleri serbest kalır. */
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     transition: background-color 0.35s cubic-bezier(0.22, 1, 0.36, 1), color 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#app {
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+}
+
+/* iOS Safari user-scalable=no'yu yok sayar; iki parmaklı gesture'ı JS ile de
+   engelliyoruz (bkz. resources/js/app.js). Form alanlarında metin seçimi ve
+   imleç hareketi bozulmasın diye user-select kuralı global uygulanmaz. */
+input,
+textarea {
+    touch-action: manipulation;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 /* ==========================================================================

@@ -1,5 +1,5 @@
 <template>
-    <div class="min-h-screen bg-[#191E2C] text-white flex transition-colors duration-300">
+    <div class="h-[100dvh] min-h-0 w-full overflow-hidden bg-[#191E2C] text-white flex transition-colors duration-300">
         <!-- Slim Icon Dock (Desktop Left Rail + Mobile Bottom Bar) -->
         <AppDock />
 
@@ -46,12 +46,12 @@
         </div>
 
         <!-- Main Workspace -->
-        <div class="flex-1 flex flex-col min-w-0 lg:pl-16 pb-16 lg:pb-0">
+        <div class="flex-1 flex flex-col min-w-0 min-h-0 lg:pl-16 pb-16 lg:pb-0">
             <!-- Topbar / Pill Navigation -->
             <PillNav />
 
             <!-- Bekleyen davetler & Firma Durum Uyarıları -->
-            <main class="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-hidden" :class="perspectiveClass">
+            <main class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-4 sm:p-6 lg:p-8" :class="perspectiveClass">
                 <!-- Firma Durum / Lisans Süresi Uyarı Bandı -->
                 <div
                     v-if="companyAlert"
