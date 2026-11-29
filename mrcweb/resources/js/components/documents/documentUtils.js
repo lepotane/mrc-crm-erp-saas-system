@@ -122,7 +122,7 @@ export function canCancel(doc) {
 export function convertLabelFor(doc) {
     const to = convertTargetFor(doc);
     if (to === 'sales_order') return 'Siparişe dönüştür';
-    if (to === 'invoice') return 'Faturaya dönüştür';
+    if (to === 'invoice') return 'Faturalandır';
     return '';
 }
 

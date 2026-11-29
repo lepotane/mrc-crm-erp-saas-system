@@ -228,8 +228,9 @@ Route::prefix('v1')->group(function () {
         Route::get('documents/{document}/pdf', [DocumentPdfController::class, 'show']);
         Route::get('documents/{document}/delivery-note', [DocumentPdfController::class, 'deliveryNote']);
 
-        // V2-5 — Hızlı satış (POS): tek çağrıda fatura + stok + tahsilat + fiş.
+        // V2-5 — Hızlı satış (POS): önce satış siparişi, sonra atomik faturalandırma.
         Route::post('quick-sales', [QuickSaleController::class, 'store']);
+        Route::post('quick-sales/{document}/invoice', [QuickSaleController::class, 'invoice']);
         Route::get('quick-sales/{document}/receipt.pdf', [QuickSaleController::class, 'receipt']);
 
         // Faz 3 — Kasa/Banka ve Ödemeler

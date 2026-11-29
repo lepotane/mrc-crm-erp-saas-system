@@ -1,6 +1,7 @@
 <!--
     Hızlı satış — POS . Mobil öncelikli: ürün ara/barkodla ekle, sepet,
-    indirim, ödeme yöntemi, para üstü. Bitir → fatura + stok + tahsilat tek çağrıda.
+    indirim, ödeme yöntemi, para üstü. "Satışı Bitir" → satış siparişi (taslak);
+    "Faturalandır" → fatura + stok + tahsilat tek transaction'da.
     Fiş: termal (80/58 mm) veya A5 PDF indirilir; mobilde paylaşım sayfası açılır.
 -->
 <template>
@@ -166,38 +167,64 @@
             <p v-if="!partyId" class="text-[11px] text-[#64748B] mt-2">{{ $t('Önce müşteri seçin.') }}</p>
         </Card>
 
-        <!-- Sonuç + fiş -->
+        <!-- Sonuç: sipariş → faturalandır; fatura → fiş işlemleri -->
         <Card v-if="sale" rounded="2xl" padding="md">
             <div class="text-center py-2">
-                <p class="text-sm font-bold text-[#B9FF66]">{{ $t('Satış tamamlandı.') }}</p>
+                <p class="text-sm font-bold text-[#B9FF66]">
+                    {{ $t(isSalesOrder ? 'Satış siparişi oluşturuldu' : 'Satış tamamlandı.') }}
+                </p>
                 <p class="text-xs text-[#94A3B8] mt-1">{{ sale.document.serial }} · {{ formatMoney(sale.document.grand_total, sale.document.currency_code) }}</p>
-                <p v-if="saleChange > 0" class="text-2xl font-black text-white mt-1">{{ $t('Para üstü') }}: {{ formatMoney(saleChange, sale.document.currency_code) }}</p>
+                <p v-if="!isSalesOrder && saleChange > 0" class="text-2xl font-black text-white mt-1">{{ $t('Para üstü') }}: {{ formatMoney(saleChange, sale.document.currency_code) }}</p>
             </div>
-            <div class="flex flex-wrap items-end gap-2 mt-3">
-                <div>
-                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Çıktı dili') }}</label>
-                    <select v-model="receiptLang" class="px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
-                        <option value="tr">TR</option>
-                        <option value="en">EN</option>
-                    </select>
+            <PillButton
+                v-if="isSalesOrder"
+                class="mt-3 w-full"
+                variant="primary"
+                size="lg"
+                :loading="invoicing"
+                :disabled="invoicing"
+                @click="invoiceSale"
+            >
+                {{ $t('Faturalandır') }} · {{ formatMoney(sale.document.grand_total, sale.document.currency_code) }}
+            </PillButton>
+            <template v-if="!isSalesOrder">
+                <div class="flex flex-wrap items-end gap-2 mt-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Çıktı dili') }}</label>
+                        <select v-model="receiptLang" class="px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                            <option value="tr">TR</option>
+                            <option value="en">EN</option>
+                        </select>
+                    </div>
+                    <PillButton size="sm" variant="primary" :loading="printing === '80'" @click="printReceipt('80')">{{ $t('Fiş yazdır (80 mm)') }}</PillButton>
+                    <PillButton size="sm" variant="ghost" :loading="printing === '58'" @click="printReceipt('58')">{{ $t('58 mm') }}</PillButton>
+                    <PillButton size="sm" variant="ghost" :loading="printing === 'a5'" @click="printReceipt('a5')">A5 PDF</PillButton>
+                    <button type="button" @click="shareReceipt" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Paylaş') }}</button>
                 </div>
-                <PillButton size="sm" variant="primary" :loading="printing === '80'" @click="printReceipt('80')">{{ $t('Fiş yazdır (80 mm)') }}</PillButton>
-                <PillButton size="sm" variant="ghost" :loading="printing === '58'" @click="printReceipt('58')">{{ $t('58 mm') }}</PillButton>
-                <PillButton size="sm" variant="ghost" :loading="printing === 'a5'" @click="printReceipt('a5')">A5 PDF</PillButton>
-                <button type="button" @click="shareReceipt" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Paylaş') }}</button>
+                <div v-if="bridges.length" class="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-white/[0.08]">
+                    <div class="grow min-w-[140px]">
+                        <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Köprü yazıcısı') }}</label>
+                        <select v-model="bridgeKey" class="w-full px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                            <option value="">{{ $t('Seçiniz') }}</option>
+                            <option v-for="b in bridges" :key="b.device + b.printer" :value="b.device + '|' + b.printer">{{ b.device }} → {{ b.printer }}</option>
+                        </select>
+                    </div>
+                    <PillButton size="sm" variant="ghost" :loading="printing === 'bridge'" :disabled="!bridgeKey" @click="printBridge">{{ $t('Yazıcıya gönder') }}</PillButton>
+                </div>
+            </template>
+            <div class="flex justify-end mt-3">
                 <button type="button" @click="reset" class="text-xs text-[#94A3B8] hover:text-white px-3 py-2">{{ $t('Yeni satış') }}</button>
             </div>
-            <div v-if="bridges.length" class="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-white/[0.08]">
-                <div class="grow min-w-[140px]">
-                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Köprü yazıcısı') }}</label>
-                    <select v-model="bridgeKey" class="w-full px-3 py-2 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
-                        <option value="">{{ $t('Seçiniz') }}</option>
-                        <option v-for="b in bridges" :key="b.device + b.printer" :value="b.device + '|' + b.printer">{{ b.device }} → {{ b.printer }}</option>
-                    </select>
-                </div>
-                <PillButton size="sm" variant="ghost" :loading="printing === 'bridge'" :disabled="!bridgeKey" @click="printBridge">{{ $t('Yazıcıya gönder') }}</PillButton>
-            </div>
         </Card>
+
+        <!-- Kısa başarı bildirimi (faturalandırma sonrası) -->
+        <div
+            v-if="toast"
+            role="status"
+            class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[65] max-w-[calc(100vw-2rem)] rounded-xl bg-[#B9FF66] text-[#131722] px-5 py-3 text-sm font-bold shadow-[0_12px_40px_rgba(0,0,0,0.5)]"
+        >
+            {{ toast }}
+        </div>
 
         <!-- Tarayıcı kök seviyede her zaman mount edilir: sepet boşken de barkod okutulabilir. -->
         <BarcodeScanner :open="scanOpen" :auto-add="true" @resolve="addLine" @close="scanOpen = false" />
@@ -234,12 +261,24 @@ const bankAccountId = ref('');
 const tendered = ref(null);
 const error = ref('');
 const saving = ref(false);
+const invoicing = ref(false);
 const printing = ref('');
 const sale = ref(null);
 const saleChange = ref(0);
+const toast = ref('');
+let toastTimer = null;
 const bridges = ref([]);
 const bridgeKey = ref('');
 const receiptLang = ref('tr');
+
+// store() yalnız sipariş açar; fiş işlemleri yalnız fatura sonrası görünür.
+const isSalesOrder = computed(() => sale.value?.document?.type === 'sales_order');
+
+function showToast(text) {
+    toast.value = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.value = ''; }, 3500);
+}
 
 async function fetchBridges() {
     try {
@@ -473,7 +512,7 @@ async function submit() {
         const res = await client.post('/quick-sales', payload);
         sale.value = res.data?.sale || null;
         saleChange.value = Number(res.data?.change || 0);
-        sale.value.receipt_pdf_url = res.data?.receipt_pdf_url;
+        if (sale.value) sale.value.receipt_pdf_url = res.data?.receipt_pdf_url ?? null;
     } catch (err) {
         const bag = err.response?.data?.errors || {};
         error.value = Object.values(bag).flat()[0]
@@ -481,6 +520,26 @@ async function submit() {
             || t('Satış kaydedilemedi.');
     } finally {
         saving.value = false;
+    }
+}
+
+async function invoiceSale() {
+    if (invoicing.value || !sale.value?.document?.id) return;
+    invoicing.value = true;
+    error.value = '';
+    try {
+        const res = await client.post(`/quick-sales/${sale.value.document.id}/invoice`);
+        sale.value = res.data?.sale || sale.value;
+        saleChange.value = Number(res.data?.change || 0);
+        sale.value.receipt_pdf_url = res.data?.receipt_pdf_url ?? null;
+        showToast(res.data?.message || t('Satış faturalandırıldı.'));
+    } catch (err) {
+        const bag = err.response?.data?.errors || {};
+        error.value = Object.values(bag).flat()[0]
+            || err.response?.data?.message
+            || t('Satış faturalandırılamadı.');
+    } finally {
+        invoicing.value = false;
     }
 }
 
@@ -540,8 +599,12 @@ async function shareReceipt() {
 function reset() {
     lines.value = [];
     sale.value = null;
+    saleChange.value = 0;
     tendered.value = null;
     bankAccountId.value = '';
+    invoicing.value = false;
+    toast.value = '';
+    clearTimeout(toastTimer);
 }
 
 onMounted(async () => {
@@ -561,6 +624,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
     clearTimeout(partySearchTimer);
     clearTimeout(searchTimer);
+    clearTimeout(toastTimer);
     document.removeEventListener('click', onDocumentClick);
     document.removeEventListener('visibilitychange', onVisibilityChange);
 });
