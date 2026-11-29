@@ -328,7 +328,10 @@ class WidgetRegistry
                     });
             })
             ->with('party:id,name')
-            ->orderByRaw('COALESCE(due_date, issue_date) ASC')
+            // En yeni belge en başta: dashboard satış kartları ilk 6 kaydı alır.
+            // Aynı tarihte olanlarda yeni kayıt (id) önce gelir.
+            ->orderByRaw('COALESCE(due_date, issue_date) DESC')
+            ->orderByDesc('id')
             ->limit(1000)
             ->get(['id', 'serial', 'type', 'status', 'party_id', 'grand_total', 'issue_date', 'due_date', 'currency_code']);
 
