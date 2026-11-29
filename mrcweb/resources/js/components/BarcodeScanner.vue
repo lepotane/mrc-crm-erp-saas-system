@@ -25,15 +25,38 @@
                 <span v-else class="w-10"></span>
             </div>
 
-            <div class="relative grow flex items-center justify-center overflow-hidden">
-                <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted autoplay></video>
-                <div class="relative w-64 h-40 rounded-2xl border-2 border-[#B9FF66] shadow-[0_0_30px_rgba(185,255,102,0.35)]">
-                    <span class="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-[#B9FF66] rounded-tl-xl"></span>
-                    <span class="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-[#B9FF66] rounded-tr-xl"></span>
-                    <span class="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-[#B9FF66] rounded-bl-xl"></span>
-                    <span class="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-[#B9FF66] rounded-br-xl"></span>
+            <div class="relative grow flex items-center justify-center overflow-hidden px-4">
+                <!-- iOS: canlı getUserMedia akışı açılmaz. Fotoğraf çekme birincil yöntem;
+                     izin/her açılışta sorulmaz ve yeşil-turuncu gizlilik ışığı yanmaz. -->
+                <div v-if="preferNativeCapture" class="w-full max-w-sm p-6 rounded-3xl bg-white/[0.04] border border-white/10 text-center space-y-4">
+                    <div class="mx-auto w-14 h-14 rounded-2xl bg-[#B9FF66]/15 flex items-center justify-center">
+                        <Camera class="w-7 h-7 text-[#B9FF66]" />
+                    </div>
+                    <p class="text-sm font-extrabold text-white">{{ $t('Önerilen yöntem') }}</p>
+                    <p class="text-[13px] leading-relaxed text-[#CBD5E1]">
+                        {{ $t('Kamera görüntüsü açılmadan fotoğraf çekip okuruz — izin/her sefer sorulmaz, kayıt yapılmaz.') }}
+                    </p>
+                    <p v-if="isStandalone" class="text-[11px] leading-relaxed text-[#94A3B8]">
+                        {{ $t('Ana ekrandan açılan uygulamada kamera izni her açılışta yeniden sorulur; fotoğraf yöntemi bunu önler.') }}
+                    </p>
+                    <button
+                        type="button"
+                        class="w-full px-5 py-4 rounded-2xl bg-[#B9FF66] text-[#131722] text-base font-extrabold shadow-[0_0_30px_rgba(185,255,102,0.35)] hover:brightness-95 active:scale-[0.99] transition"
+                        @click="openNativeCamera"
+                    >
+                        {{ $t('Fotoğraf çekip oku') }}
+                    </button>
                 </div>
-                <p v-if="scanner.usingFallback.value" class="absolute bottom-2 text-[11px] text-[#94A3B8]">{{ $t('Uyumluluk modu') }}</p>
+                <template v-else>
+                    <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted autoplay></video>
+                    <div class="relative w-64 h-40 rounded-2xl border-2 border-[#B9FF66] shadow-[0_0_30px_rgba(185,255,102,0.35)]">
+                        <span class="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-[#B9FF66] rounded-tl-xl"></span>
+                        <span class="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-[#B9FF66] rounded-tr-xl"></span>
+                        <span class="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-[#B9FF66] rounded-bl-xl"></span>
+                        <span class="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-[#B9FF66] rounded-br-xl"></span>
+                    </div>
+                    <p v-if="scanner.usingFallback.value" class="absolute bottom-2 text-[11px] text-[#94A3B8]">{{ $t('Uyumluluk modu') }}</p>
+                </template>
             </div>
 
             <div class="px-4 pb-5 pt-2 space-y-2 bg-[#131722] rounded-t-3xl border-t border-white/10">
@@ -76,12 +99,16 @@
                     @change="scanPhoto"
                 />
                 <button
+                    v-if="!preferNativeCapture"
                     type="button"
                     class="w-full px-3 py-2 rounded-xl bg-white/5 text-[11px] font-bold text-[#B9FF66] hover:bg-white/10"
-                    @click="photoInput?.click()"
+                    @click="openNativeCamera"
                 >
                     {{ $t('Fotoğraf çekip oku') }}
                 </button>
+                <p class="pt-1 text-center text-[10px] leading-relaxed text-[#64748B]">
+                    {{ $t('Kamera yalnızca barkod okumak için kullanılır; görüntü kaydedilmez veya saklanmaz.') }}
+                </p>
             </div>
         </div>
     </Teleport>
@@ -89,7 +116,7 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue';
-import { X, Flashlight } from 'lucide-vue-next';
+import { X, Flashlight, Camera } from 'lucide-vue-next';
 import PillButton from './ui/PillButton.vue';
 import { useBarcodeScanner, resolveBarcode, isScannerSupported, decodeImage } from '../composables/useBarcodeScanner';
 import { formatMoney } from '../utils/format';
@@ -111,6 +138,31 @@ const notice = ref('');
 const noticeOk = ref(true);
 const looking = ref(false);
 
+// iOS (standalone PWA dahil) canlı kamera akışı yerine native fotoğraf yakalamayı tercih eder.
+// WebKit kullanıcı iznini her soğuk açılışta yeniden sorar; getUserMedia yeşil/turuncu
+// gizlilik ışığını yakar. `permissions.query` izin VEREMEZ, yalnızca durumu sorar.
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const preferNativeCapture = computed(() => isIOS);
+
+// Kullanıcı bir kez fotoğraf yöntemiyle başarılı okuttuysa sonraki açılışlarda
+// native kamera arayüzünü kendiliğinden aç (her açılışta zorla açılmaz).
+const NATIVE_AUTO_KEY = 'mrc_barcode_native_auto';
+const nativeAutoOpen = ref(readNativeAutoOpen());
+
+function readNativeAutoOpen() {
+    try { return localStorage.getItem(NATIVE_AUTO_KEY) === '1'; } catch { return false; }
+}
+
+function rememberNativeUse() {
+    nativeAutoOpen.value = true;
+    try { localStorage.setItem(NATIVE_AUTO_KEY, '1'); } catch { /* yazılamazsa sessiz geç */ }
+}
+
+function openNativeCamera() {
+    photoInput.value?.click();
+}
+
 // Kamera hata kodları -> kullanıcıya yapılabilir Türkçe açıklama.
 // TR'de eksik anahtar anahtarın kendisi olduğu için yeni metinler doğrudan görünür.
 const CAMERA_ERROR_MESSAGES = {
@@ -131,6 +183,8 @@ const scannerMessage = computed(() => t(
 
 async function retryScan() {
     notice.value = '';
+    // iOS'ta canlı akış hiç açılmadığı için yeniden deneme de fotoğrafa yönlendirir.
+    if (preferNativeCapture.value) return;
     if (!isScannerSupported()) return;
     await nextTick();
     // Teleport + v-if nedeniyle video elementi bir sonraki tick'te DOM'a girer.
@@ -191,6 +245,8 @@ async function scanPhoto(event) {
             notice.value = t('Fotoğrafta barkod okunamadı. Elle kod yazabilirsiniz.');
             return;
         }
+        // İlk başarılı fotoğraf okutması kullanıcı tercihi olarak kaydedilir.
+        rememberNativeUse();
         await lookup(code, true);
     } catch {
         noticeOk.value = false;
@@ -220,6 +276,18 @@ watch(() => props.open, async (v) => {
     found.value = null;
     notice.value = '';
     manual.value = '';
+
+    // iOS: canlı stream başlatılmaz. Ön panelde fotoğraf çekme birincil eylem,
+    // elle barkod girişi her zaman görünür kalır (aşağıdaki blok).
+    if (preferNativeCapture.value) {
+        if (nativeAutoOpen.value) {
+            // flush:'post' sayesinde input DOM'da; kullanıcı hareketi korunur.
+            if (!photoInput.value) await nextTick();
+            photoInput.value?.click();
+        }
+        return;
+    }
+
     // Teleport içindeki video bir sonraki DOM güncellemesinde oluşur;
     // 'pre' flush ile videoEl-null kalır ve kamera hiç açılmaz.
     await nextTick();

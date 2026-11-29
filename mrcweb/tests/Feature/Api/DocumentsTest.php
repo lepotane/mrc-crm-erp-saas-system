@@ -218,10 +218,11 @@ class DocumentsTest extends TestCase
         $yy = date('y');
         $this->assertSame("SIP-{$yy}-00001", $order->json('document.serial'));
 
-        // quote → invoice doğrudan yasak
-        $this->apiPost("/api/v1/documents/{$quoteId}/convert", ['to' => 'invoice'], $headers)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors('to');
+        // quote → invoice artık doğrudan mümkün (yeni belge draft, yan etki yok).
+        $invoice = $this->apiPost("/api/v1/documents/{$quoteId}/convert", ['to' => 'invoice'], $headers)
+            ->assertCreated();
+        $this->assertSame('invoice', $invoice->json('document.type'));
+        $this->assertSame('draft', $invoice->json('document.status'));
     }
 
     public function test_satis_cikis_hareketinin_birim_maliyeti_satis_fiyati_degil_maliyettir(): void

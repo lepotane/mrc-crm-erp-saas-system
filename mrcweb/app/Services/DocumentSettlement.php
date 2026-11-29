@@ -19,7 +19,18 @@ class DocumentSettlement
     /** Yeniden hesaplanan durum. Ödeme toplamı ≥ grand_total → paid. */
     public static function recalculate(Document $document): string
     {
-        if (! in_array($document->status, ['issued', 'partially_paid', 'paid'], true)) {
+        // Teklif asla tahsilat konusu olamaz. Satış siparişi (Tsoft içe aktarımı
+        // dahil) gerçek satıştır; ödeme bağlanınca durumu güncellenir, ancak
+        // cari bakiye hesabı yalnızca fatura/iade belgelerini sayar.
+        $settleableTypes = [
+            Document::TYPE_INVOICE,
+            Document::TYPE_PURCHASE,
+            Document::TYPE_RETURN,
+            Document::TYPE_SALES_ORDER,
+        ];
+
+        if (! in_array($document->type, $settleableTypes, true)
+            || ! in_array($document->status, ['issued', 'partially_paid', 'paid'], true)) {
             return $document->status;
         }
 

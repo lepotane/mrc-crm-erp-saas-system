@@ -469,6 +469,36 @@ class ReportController extends Controller
     }
 
     /**
+     * Cari bakiye raporundaki tahsilat/ödeme alt sorgularının ortak gövdesi.
+     *
+     * Belgesiz ödemeler (avans) cariye girer. Belgeye bağlı ödemeler yalnızca
+     * muhasebeleşmiş (issued/partially_paid/paid) ve yönle uyumlu bir belgeye
+     * bağlıysa sayılır — aksi hâlde teklif/siparişe bağlı ödeme cariyi bozar.
+     * Yön kuralı PaymentController ile aynıdır.
+     *
+     * @param  array<int,string>  $types
+     */
+    protected function partyPaymentTotals(int $companyId, string $direction, array $types)
+    {
+        return DB::table('payments')
+            ->selectRaw('payments.party_id, SUM(payments.amount) AS total')
+            ->leftJoin('documents as pdoc', 'pdoc.id', '=', 'payments.document_id')
+            ->where('payments.company_id', $companyId)
+            ->whereNull('payments.deleted_at')
+            ->where('payments.direction', $direction)
+            ->where(function ($q) use ($companyId, $types) {
+                $q->whereNull('payments.document_id')
+                    ->orWhere(function ($q) use ($companyId, $types) {
+                        $q->where('pdoc.company_id', $companyId)
+                            ->whereNull('pdoc.deleted_at')
+                            ->whereIn('pdoc.status', self::OPEN_STATUSES)
+                            ->whereIn('pdoc.type', $types);
+                    });
+            })
+            ->groupBy('payments.party_id');
+    }
+
+    /**
      * Cari bakiye raporu: alacak/borç, açık belge sayısı ve en eski vade (sayfalı)
      *
      * sorgulu aggregates), sayfadaki cariler için PartyBalance servisi
@@ -508,16 +538,16 @@ class ReportController extends Controller
             ->where('company_id', $companyId)->whereNull('deleted_at')
             ->where('type', Document::TYPE_PURCHASE)->whereIn('status', self::OPEN_STATUSES)
             ->groupBy('party_id');
-        $receipts = DB::table('payments')
-            ->selectRaw('party_id, SUM(amount) AS total')
-            ->where('company_id', $companyId)->whereNull('deleted_at')
-            ->where('direction', 'in')
-            ->groupBy('party_id');
-        $payouts = DB::table('payments')
-            ->selectRaw('party_id, SUM(amount) AS total')
-            ->where('company_id', $companyId)->whereNull('deleted_at')
-            ->where('direction', 'out')
-            ->groupBy('party_id');
+        $receipts = $this->partyPaymentTotals(
+            $companyId,
+            'in',
+            [Document::TYPE_INVOICE, Document::TYPE_RETURN],
+        );
+        $payouts = $this->partyPaymentTotals(
+            $companyId,
+            'out',
+            [Document::TYPE_PURCHASE, Document::TYPE_RETURN],
+        );
         $paidPerDoc = DB::table('payments')
             ->selectRaw('document_id, SUM(amount) AS paid_total')
             ->where('company_id', $companyId)->whereNull('deleted_at')

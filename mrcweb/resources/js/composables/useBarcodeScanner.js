@@ -98,6 +98,31 @@ export function useBarcodeScanner() {
     let lastVideoEl = null;
     let lastOnDetect = null;
 
+    // Canlı akış sayfa gizlenince / kapanırken mutlaka kapanır; çift dinleyici olmaz.
+    let lifecycleBound = false;
+
+    function stopOnHidden() {
+        if (document.visibilityState === 'hidden') stop();
+    }
+
+    function onPageHide() {
+        stop();
+    }
+
+    function bindLifecycle() {
+        if (lifecycleBound || typeof document === 'undefined') return;
+        document.addEventListener('visibilitychange', stopOnHidden);
+        window.addEventListener('pagehide', onPageHide);
+        lifecycleBound = true;
+    }
+
+    function unbindLifecycle() {
+        if (!lifecycleBound) return;
+        document.removeEventListener('visibilitychange', stopOnHidden);
+        window.removeEventListener('pagehide', onPageHide);
+        lifecycleBound = false;
+    }
+
     const DEBOUNCE_MS = 1500;
 
     function emit(code) {
@@ -275,8 +300,22 @@ export function useBarcodeScanner() {
             return false;
         }
 
+        // permissions.query yalnızca durumu SORAR; 'granted' izin verdiği anlamına gelmez
+        // (WebKit yine de sorabilir). Yalnızca kesin 'denied' durumunda akışı atla.
+        // Desteklenmeyen tarayıcılarda sessizce normal getUserMedia akışına devam et.
+        if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+            try {
+                const status = await navigator.permissions.query({ name: 'camera' });
+                if (status?.state === 'denied') {
+                    fail('camera-denied', token);
+                    return false;
+                }
+            } catch { /* permission API desteklenmiyor veya name bilinmiyor: devam */ }
+        }
+
         stream = await acquireStream(token);
         if (!stream) return false;
+        bindLifecycle();
 
         videoEl.srcObject = stream;
         try {
@@ -362,6 +401,7 @@ export function useBarcodeScanner() {
 
     function stop() {
         generation += 1;
+        unbindLifecycle();
         running.value = false;
         window.clearTimeout(timerId);
         timerId = 0;

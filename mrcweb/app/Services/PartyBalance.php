@@ -6,6 +6,7 @@ use App\Models\Document;
 use App\Models\Party;
 use App\Models\Payment;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 /**
  * Cari bakiye dökümü (tek hesaplama noktası: bakiye ucu + ödeme cevabındaki party_balance).
@@ -14,7 +15,8 @@ use Carbon\Carbon;
  * negatifse borcumuz. Formül:
  * balance = opening_balance + sales_issued_total − receipts_total
  *           − purchases_issued_total + payments_out_total
- * Yalnız issued/partially_paid/paid durumundaki belgeler sayılır.
+ * Yalnız issued/partially_paid/paid durumundaki belgeler sayılır. Ödemeler
+ * belgesizse (avans) ya da yönle uyumlu, muhasebeleşmiş bir belgeye bağlıysa sayılır.
  */
 class PartyBalance
 {
@@ -48,7 +50,7 @@ class PartyBalance
      *
      * @param  iterable<Party>  $parties
      * @return array<int, array{totals: array, by_currency: array, aging: array, open_documents: array, paid_map: array}>
-     *         anahtar = party_id
+     *                                                                                                                    anahtar = party_id
      */
     public static function batch(iterable $parties): array
     {
@@ -91,17 +93,52 @@ class PartyBalance
             ->orderBy('id');
     }
 
+    /**
+     * Cariye giren ödemeler: belgesiz ödemeler (avans/manuel tahsilat) olduğu gibi sayılır.
+     *
+     * Belgeye bağlı ödemeler ise yalnızca muhasebeleşmiş ve yönle uyumlu bir belgeye
+     * bağlıysa sayılır; aksi hâlde teklif/sipariş gibi bir belgeye bağlanan ödeme
+     * (ör. sipariş ödemesi) cari bakiyesini bozardı. Yön kuralı PaymentController
+     * ile aynıdır: in → invoice/return, out → purchase/return.
+     */
     protected static function queryPayments(int $companyId, array $partyIds)
     {
-        return Payment::where('company_id', $companyId)->whereIn('party_id', $partyIds);
+        $openStatuses = ['issued', 'partially_paid', 'paid'];
+        $inTypes = [Document::TYPE_INVOICE, Document::TYPE_RETURN];
+        $outTypes = [Document::TYPE_PURCHASE, Document::TYPE_RETURN];
+
+        return Payment::where('payments.company_id', $companyId)
+            ->whereIn('payments.party_id', $partyIds)
+            ->where(function ($q) use ($companyId, $openStatuses, $inTypes, $outTypes) {
+                $q->whereNull('payments.document_id')
+                    ->orWhere(function ($q) use ($companyId, $openStatuses, $inTypes, $outTypes) {
+                        $q->whereExists(function ($doc) use ($companyId, $openStatuses, $inTypes, $outTypes) {
+                            $doc->selectRaw('1')
+                                ->from('documents')
+                                ->whereColumn('documents.id', '=', 'payments.document_id')
+                                ->where('documents.company_id', $companyId)
+                                ->whereNull('documents.deleted_at')
+                                ->whereIn('documents.status', $openStatuses)
+                                ->where(function ($type) use ($inTypes, $outTypes) {
+                                    $type->where(function ($in) use ($inTypes) {
+                                        $in->where('payments.direction', Payment::DIRECTION_IN)
+                                            ->whereIn('documents.type', $inTypes);
+                                    })->orWhere(function ($out) use ($outTypes) {
+                                        $out->where('payments.direction', Payment::DIRECTION_OUT)
+                                            ->whereIn('documents.type', $outTypes);
+                                    });
+                                });
+                        });
+                    });
+            });
     }
 
     /**
      * Tek bir carinin dökümü: belge/ödeme kümelerinden hesaplama. `for()` ve `batch()`
      * buradan beslenir.
      *
-     * @param  \Illuminate\Support\Collection<int, Document>  $docs
-     * @param  \Illuminate\Support\Collection<int, Payment>   $payments
+     * @param  Collection<int, Document>  $docs
+     * @param  Collection<int, Payment>  $payments
      */
     protected static function build(Party $party, $docs, $payments): array
     {

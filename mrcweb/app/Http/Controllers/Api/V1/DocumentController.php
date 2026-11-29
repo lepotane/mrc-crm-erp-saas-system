@@ -472,7 +472,8 @@ class DocumentController extends Controller
     }
 
     /**
-     * Belgeyi bir üst türe dönüştür: teklif → sipariş → fatura / sipariş → alım faturası
+     * Belgeyi bir üst türe dönüştür: teklif → sipariş/fatura, sipariş → fatura.
+     * Yeni belge her zaman taslak açılır; stok/ödeme etkisi yalnız ihraçta oluşur.
      */
     #[Response(
         status: 201,
@@ -488,15 +489,14 @@ class DocumentController extends Controller
         ]);
 
         $allowed = [
-            Document::TYPE_QUOTE => [Document::TYPE_SALES_ORDER],
+            Document::TYPE_QUOTE => [Document::TYPE_SALES_ORDER, Document::TYPE_INVOICE],
             Document::TYPE_SALES_ORDER => [Document::TYPE_INVOICE],
         ];
 
         if (! in_array($data['to'], $allowed[$document->type] ?? [], true)) {
-            $message = $document->type === Document::TYPE_QUOTE && $data['to'] === Document::TYPE_INVOICE
-                ? __('Teklif doğrudan faturaya dönüştürülemez; önce siparişe dönüştürün.')
-                : __('Bu belge bu türe dönüştürülemez.');
-            throw ValidationException::withMessages(['to' => [$message]]);
+            throw ValidationException::withMessages([
+                'to' => [__('Bu belge bu türe dönüştürülemez.')],
+            ]);
         }
 
         // Dönüşüm YENİ bir belgedir (yeni numara) → aylık belge limitine sayılır.
