@@ -15,6 +15,7 @@ use App\Services\PartyBalance;
 use App\Support\Audit;
 use App\Support\ExchangeRates;
 use App\Support\ReportCache;
+use Dedoc\Scramble\Attributes\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -22,7 +23,7 @@ use Illuminate\Validation\ValidationException;
 
 class PaymentController extends Controller
 {
-    use ResolvesTenant, PresentsPaginator;
+    use PresentsPaginator, ResolvesTenant;
 
     /**
      * Tahsilat ve ödemeleri listele (cari, belge, yön, tarih süzgeçleri, sayfalı)
@@ -85,7 +86,7 @@ class PaymentController extends Controller
     /**
      * Tahsilat veya ödeme kaydet: belge ve cari eşleşmesi denetlenir, belge durumu yeniden hesaplanır
      */
-    #[\Dedoc\Scramble\Attributes\Response(
+    #[Response(
         status: 201,
         type: 'array{ payment: array{id: int, party_id: int, party_name: string, party_code: string, document_id: int, document_serial: string, document_type: string, bank_account_id: int|null, bank_account_name: string|null, direction: string, amount: string, currency_code: string, exchange_rate: string, method: string, paid_at: string, reference: string, note: string, created_at: string}, document_status: string, party_balance: float, }',
     )]
@@ -342,7 +343,23 @@ class PaymentController extends Controller
             ? [Document::TYPE_INVOICE, Document::TYPE_RETURN]
             : [Document::TYPE_PURCHASE, Document::TYPE_RETURN];
 
-        if (in_array($document->status, ['draft', 'cancelled'], true) || ! in_array($document->type, $expectedTypes, true)) {
+        if ($document->type === Document::TYPE_SALES_ORDER) {
+            // Yalnız mrc kaynaklı, onaylı ve henüz faturalaşmamış gayriresmî satış
+            // siparişine tahsilat bağlanabilir. Tsoft siparişleri muhasebe dışıdır.
+            if ($direction !== 'in' || $document->status !== 'confirmed' || $document->origin !== 'mrc') {
+                throw ValidationException::withMessages([
+                    'document_id' => [$document->origin === 'tsoft'
+                        ? __("Bu satış siparişi Tsoft'tan aktarıldığı için ödeme bağlanamaz.")
+                        : __('Seçilen belge bu ödeme için uygun değil.')],
+                ]);
+            }
+
+            if (PartyBalance::isFormalized($document)) {
+                throw ValidationException::withMessages([
+                    'document_id' => [__('Bu satış siparişi faturalaştırıldığı için ödeme bağlanamaz.')],
+                ]);
+            }
+        } elseif (in_array($document->status, ['draft', 'cancelled'], true) || ! in_array($document->type, $expectedTypes, true)) {
             throw ValidationException::withMessages([
                 'document_id' => [__('Seçilen belge bu ödeme için uygun değil.')],
             ]);

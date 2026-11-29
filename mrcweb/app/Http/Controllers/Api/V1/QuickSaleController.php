@@ -6,7 +6,6 @@ use App\Models\BankAccount;
 use App\Models\Currency;
 use App\Models\Document;
 use App\Models\Payment;
-use App\Services\DocumentSettlement;
 use App\Support\Audit;
 use App\Support\ExchangeRates;
 use App\Support\PlanLimits;
@@ -18,32 +17,31 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Hızlı satış — POS (iki adımlı akış).
+ * Hızlı satış — POS (gayriresmî satış + resmileştirme).
  *
- * 1) `POST /quick-sales` satışı TEK transaction'da TAM muhasebe etkisiyle
- *    tamamlar: kesilmiş fatura (`issued`) + stok çıkışı + tam tahsilat + para
- *    üstü. Fatura cari bakiye ve raporlara girer; ayrıca satış siparişi
- *    oluşturulmaz (aynı satışın iki kez sayılması önlenir).
+ * 1) `POST /quick-sales` TEK transaction'da GAYRİRESMÎ satışı açar: onaylanmış
+ *    satış siparişi (`confirmed`, `origin=mrc`) + TEK stok çıkışı + (para gerçekten
+ *    alındıysa) TEK tahsilat. Fatura YAZILMAZ; cari bakiye bu aşamada etkilenmez.
+ *    Eksik tutar 422 değildir — kredi satışıdır, kalanı cari borç olarak durur.
  * 2) `POST /quick-sales/{document}/invoice` yalnızca RESMİLEŞTİRME adımıdır:
- *    aynı faturanın `channel_meta` alanına `formalized`/`formalized_at` işareti
- *    konur. Yeni belge, stok hareketi veya ödeme YAZILMAZ; tekrar çağrı
- *    idempotenttir.
+ *    satış siparişinden yeni FTR serili fatura üretir, varsa tek payment'ı
+ *    faturaya TAŞIR; stoğu ve payment'ı TEKRAR YAZMAZ. Tekrar çağrı idempotenttir.
  *
- * Kurallar esnetilmez: satırlar `DocumentController::buildLines` ile kurulur,
- * stok/maliyet `applyIssueEffects` ile düşer, tahsilat `Payment` alanlarıyla
- * yazılır ve belge durumu `DocumentSettlement` ile oturtulur.
+ * Tsoft'tan gelen siparişler (`origin=tsoft`) asla hızlı satış sayılmaz ve
+ * resmileştirilemez. Kurallar esnetilmez: satırlar `buildLines` ile kurulur,
+ * stok/maliyet `applyIssueEffects` ile düşer, belge durumu `confirmed`'dur.
  *
- * - `POST /quick-sales` → `{sale: {document, payment, document_status, receipt_pdf_url}, change, receipt_pdf_url, message}`
+ * - `POST /quick-sales` → `{sale: {document, payment|null, document_status, receipt_pdf_url, formalized}, change, receipt_pdf_url, message}`
  * - `POST /quick-sales/{document}/invoice` → aynı gövde; `message: 'Satış faturası resmileştirildi.'`
  * - `GET /quick-sales/{document}/receipt.pdf?size=58|80|a5&inline=1` — fiş PDF'i
- *   (yalnız faturalar; `type=invoice` zorunlu, satış anında geçerli).
+ *   (yalnız resmî faturalar; satış anında `receipt_pdf_url` null döner).
  */
 class QuickSaleController extends DocumentController
 {
     /**
-     * Hızlı satışı TEK transaction'da tam muhasebe etkisiyle tamamlar.
+     * Gayriresmî satışı TEK transaction'da açar: satış siparişi + stok + opsiyonel tahsilat.
      *
-     * @response array{sale: array{document: array, payment: array, document_status: string, receipt_pdf_url: string}, change: float, receipt_pdf_url: string, message: string}
+     * @response array{sale: array{document: array, payment: array|null, document_status: string, receipt_pdf_url: null, formalized: bool}, change: float, receipt_pdf_url: null, message: string}
      */
     public function store(Request $request)
     {
@@ -74,25 +72,19 @@ class QuickSaleController extends DocumentController
             'payment_method' => ['nullable', 'string', Rule::in(Payment::MANUAL_METHODS)],
             'bank_account_id' => ['nullable', 'integer',
                 Rule::exists('bank_accounts', 'id')->where('company_id', $companyId)],
+            // Eksik tahsilat artık hata DEĞİL: kredi satışına izin verilir.
             'amount_tendered' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         $currencyCode = $data['currency_code'] ?? $this->companyCurrency($request);
         $issueDate = date('Y-m-d');
 
-        // Toplam işlem ÖNCESİ bilinir (buildLines salt okunur): para üstü kuralı
-        // 422'si hiçbir yazma yapmadan döner — yarım sipariş kalmaz.
         $warehouseId = $this->resolveWarehouseId($request, $companyId, $data['warehouse_id'] ?? null);
-        [$previewLines, $previewTotals] = $this->buildLines($companyId, $data['items'], false, $this->defaultTaxRate($request));
-        $grand = round((float) $previewTotals['grand_total'], 4);
+        [$lines, $totals] = $this->buildLines($companyId, $data['items'], false, $this->defaultTaxRate($request));
+        $grand = round((float) $totals['grand_total'], 4);
 
         $tendered = isset($data['amount_tendered']) ? round((float) $data['amount_tendered'], 2) : null;
-
-        if ($tendered !== null && $tendered < $grand) {
-            throw ValidationException::withMessages([
-                'amount_tendered' => [__('Alınan tutar toplamdan az olamaz.')],
-            ]);
-        }
+        $change = $tendered === null ? null : round(max(0.0, $tendered - $grand), 4);
 
         if (! empty($data['bank_account_id'])) {
             $bankAccount = BankAccount::where('company_id', $companyId)->findOrFail($data['bank_account_id']);
@@ -110,143 +102,155 @@ class QuickSaleController extends DocumentController
             }
         }
 
-        // Ödeme niyeti + resmileştirme işareti fatura metadata'sında tutulur.
+        // Ödeme niyenti + resmileştirme işareti satış siparişi metadata'sında tutulur.
         // channel_meta modelde cast'li olmadığından JSON string olarak saklanır.
         $intent = [
             'payment_method' => $data['payment_method'] ?? Payment::METHOD_CASH,
             'bank_account_id' => ! empty($data['bank_account_id']) ? (int) $data['bank_account_id'] : null,
             'amount_tendered' => $tendered,
-            'change' => $tendered === null ? null : round($tendered - $grand, 4),
+            'change' => $change,
             'formalized' => false,
+            'stock_applied' => true,
         ];
 
-        $result = DB::transaction(function () use ($request, $companyId, $data, $currencyCode, $issueDate, $warehouseId, $previewLines, $previewTotals, $intent, $tendered, $grand) {
-            // TEK BELGE: kesilmiş fatura. Satış siparişi açılmaz; aksi hâlde
-            // aynı satış hem sipariş hem fatura olarak iki kez sayılırdı.
-            $document = Document::create([
+        $result = DB::transaction(function () use ($request, $companyId, $data, $currencyCode, $issueDate, $warehouseId, $lines, $totals, $intent, $tendered, $grand, $change) {
+            // TEK belge: onaylı satış siparişi. Fatura yalnızca resmileştirme
+            // adımında yeni seriyle açılır; satış anında fatura YOK.
+            $sale = Document::create([
                 'company_id' => $companyId,
                 'origin' => 'mrc',
-                'type' => Document::TYPE_INVOICE,
-                'serial' => Document::nextSerial($companyId, Document::TYPE_INVOICE, (int) date('Y')),
+                'type' => Document::TYPE_SALES_ORDER,
+                'serial' => Document::nextSerial($companyId, Document::TYPE_SALES_ORDER, (int) date('Y')),
                 'party_id' => $data['party_id'],
                 'warehouse_id' => $warehouseId,
                 'status' => 'draft',
                 'issue_date' => $issueDate,
-                'due_date' => $this->dueDateFromTerm($issueDate, $this->defaultPaymentDays($request)),
+                'due_date' => null,
                 'currency_code' => $currencyCode,
                 'exchange_rate' => ExchangeRates::rateFor($currencyCode, $issueDate) ?? 1,
                 'rate_date' => $issueDate,
-                'subtotal' => $previewTotals['subtotal'],
-                'discount_total' => $previewTotals['discount_total'],
-                'tax_total' => $previewTotals['tax_total'],
-                'grand_total' => $previewTotals['grand_total'],
+                'subtotal' => $totals['subtotal'],
+                'discount_total' => $totals['discount_total'],
+                'tax_total' => $totals['tax_total'],
+                'grand_total' => $totals['grand_total'],
                 'notes' => $data['notes'] ?? null,
                 'channel_meta' => json_encode($intent, JSON_UNESCAPED_UNICODE),
                 'created_by' => $request->user()->id,
             ]);
-            $this->forceMrcOrigin($document);
-            $this->persistLines($companyId, $document, $previewLines);
+            $this->forceMrcOrigin($sale);
+            $this->persistLines($companyId, $sale, $lines);
 
-            // draft → issued: stok çıkışı (ve satır COGS'u) tam bir kez uygulanır.
-            $document->refresh();
-            if (! $document->canTransitionTo('issued')) {
+            // draft → confirmed (satış siparişinde son durum).
+            $sale->refresh();
+            if (! $sale->canTransitionTo('confirmed')) {
                 throw ValidationException::withMessages([
                     'status' => [__('Hızlı satış tamamlanamadı.')],
                 ]);
             }
-            $document->update(['status' => 'issued']);
-            $this->applyIssueEffects($companyId, $document->refresh(), $warehouseId, (int) $request->user()->id);
+            $sale->update(['status' => 'confirmed']);
+            $sale->refresh();
 
-            // Tam tahsilat tek payment olarak bağlanır (para üstü dahil).
-            $payment = Payment::create([
-                'company_id' => $companyId,
-                'party_id' => (int) $data['party_id'],
-                'document_id' => $document->id,
-                'bank_account_id' => $intent['bank_account_id'],
-                'direction' => Payment::DIRECTION_IN,
-                'amount' => $grand,
-                'currency_code' => $document->currency_code,
-                'exchange_rate' => $document->exchange_rate,
-                'method' => $intent['payment_method'],
-                'paid_at' => $issueDate,
-                'note' => null,
-                'created_by' => $request->user()->id,
-                'tendered_amount' => $tendered,
-                'change_amount' => $tendered === null ? null : round($tendered - $grand, 4),
-            ]);
+            // Stok TEK sefer düşer. applyIssueEffects yalnızca fatura/alış/iade
+            // tiplerinde çalışır; gayriresmî satışı bellek üzerinden fatura olarak
+            // sunarız. Kayıtlı satır sales_order kalır, hareket izi ise
+            // `issue:<satış siparişi id>` olarak yazılır (canonical stok yolu).
+            $persistedType = $sale->type;
+            $sale->type = Document::TYPE_INVOICE;
+            try {
+                $this->applyIssueEffects($companyId, $sale, $warehouseId, (int) $request->user()->id);
+            } finally {
+                $sale->type = $persistedType;
+            }
 
-            $documentStatus = DocumentSettlement::recalculate($document->refresh());
+            // Para gerçekten alındıysa TEK tahsilat; alınmadıysa kredi satışı
+            // (kalan tutar resmileştirmede cari borç olarak görünür).
+            $payment = null;
+            if ($tendered !== null && $tendered > 0) {
+                $payment = Payment::create([
+                    'company_id' => $companyId,
+                    'party_id' => (int) $data['party_id'],
+                    'document_id' => $sale->id,
+                    'bank_account_id' => $intent['bank_account_id'],
+                    'direction' => Payment::DIRECTION_IN,
+                    'amount' => min($tendered, $grand),
+                    'currency_code' => $sale->currency_code,
+                    'exchange_rate' => $sale->exchange_rate,
+                    'method' => $intent['payment_method'],
+                    'paid_at' => $issueDate,
+                    'note' => null,
+                    'created_by' => $request->user()->id,
+                    'tendered_amount' => $tendered,
+                    'change_amount' => $change,
+                ]);
+            }
 
-            return [
-                'document' => $document->refresh(),
-                'payment' => $payment,
-                'document_status' => $documentStatus,
-            ];
+            return ['sale' => $sale->refresh(), 'payment' => $payment];
         });
 
-        $document = $result['document'];
+        $sale = $result['sale'];
         $payment = $result['payment'];
-        $documentStatus = $result['document_status'];
-        $receiptUrl = "/api/v1/quick-sales/{$document->id}/receipt.pdf";
+        $documentStatus = 'confirmed';
+        $topChange = $change === null ? 0.0 : round($change, 2);
 
         // Transaction commit edildi; writeback ve denetimler opsiyoneldir.
         // (Yazma köprüsü servis içinde dry_run ile korunur.)
-        $this->dispatchTsoftWriteback($companyId, (int) $document->id);
+        $this->dispatchTsoftWriteback($companyId, (int) $sale->id);
 
         ReportCache::bump($companyId);
-        Audit::fromRequest($request, 'document.created', $companyId, $document, [
-            'serial' => $document->serial, 'type' => $document->type, 'via' => 'quick-sale',
+        Audit::fromRequest($request, 'document.created', $companyId, $sale, [
+            'serial' => $sale->serial, 'type' => $sale->type, 'via' => 'quick-sale-informal',
         ]);
-        Audit::fromRequest($request, 'document.status', $companyId, $document, [
-            'serial' => $document->serial, 'from' => 'draft', 'to' => 'issued', 'via' => 'quick-sale',
-        ]);
-        Audit::fromRequest($request, 'payment.created', $companyId, $payment, [
-            'amount' => (float) $payment->amount, 'direction' => 'in',
-            'method' => $payment->method, 'document_serial' => $document->serial,
-        ]);
+        if ($payment) {
+            Audit::fromRequest($request, 'payment.created', $companyId, $payment, [
+                'amount' => (float) $payment->amount, 'direction' => 'in',
+                'method' => $payment->method, 'document_serial' => $sale->serial,
+            ]);
+        }
 
-        $document->load(['items', 'party']);
+        $sale->load(['items', 'party']);
 
         return response()->json([
             'sale' => [
-                'document' => $this->present($document),
-                'payment' => [
+                'document' => $this->present($sale),
+                'payment' => $payment ? [
                     'id' => $payment->id,
                     'method' => $payment->method,
                     'amount' => (float) $payment->amount,
                     'document_status' => $documentStatus,
-                ],
+                ] : null,
                 'document_status' => $documentStatus,
-                'receipt_pdf_url' => $receiptUrl,
+                'receipt_pdf_url' => null,
+                'formalized' => false,
             ],
-            'change' => $tendered === null ? 0.0 : round($tendered - $grand, 2),
-            'receipt_pdf_url' => $receiptUrl,
-            'message' => __('Satış tamamlandı.'),
+            'change' => $topChange,
+            'receipt_pdf_url' => null,
+            'message' => __('Satış fişi oluşturuldu.'),
         ], 201);
     }
 
     /**
-     * Hızlı satışın 2. adımı: YALNIZCA resmileştirme (damga / seri / işaret).
+     * Gayriresmî satışı RESMİLEŞTİRİR: satış siparişinden fatura açar, payment'ı
+     * taşır. Stok ve payment tekrar yazılmaz. İkinci çağrı mevcut faturayı döner.
      *
-     * Fatura satış anında ihraç edilmiş, stoğu düşülmüş ve tahsilatı bağlanmış
-     * olduğundan bu uç YENİ belge, stok hareketi veya payment YAZMAZ. Satır
-     * kilidiyle tekrar çağrı idempotenttir; aynı belge/payment/fiş döner.
-     *
-     * @response array{sale: array{document: array, payment: array, document_status: string, receipt_pdf_url: string}, change: float, receipt_pdf_url: string, message: string}
+     * @response array{sale: array{document: array, payment: array|null, document_status: string, receipt_pdf_url: string}, change: float, receipt_pdf_url: string, message: string}
      */
     public function invoice(Request $request, Document $document)
     {
         $companyId = $this->tenantId($request);
         $this->authorizeDocument($request, $document);
 
+        // Yalnız MRC kaynaklı, iptal edilmemiş satış siparişleri resmileşir.
+        // Tsoft siparişleri asla buradan geçmez.
         abort_if(
-            $document->type !== Document::TYPE_INVOICE || $document->origin !== 'mrc',
+            $document->type !== Document::TYPE_SALES_ORDER
+                || $document->origin !== 'mrc'
+                || $document->status === 'cancelled',
             404,
             __('Belge bulunamadı.')
         );
 
-        $result = DB::transaction(function () use ($companyId, $document) {
-            // Satır kilidi: aynı fatura için iki çağrıdan yalnızca biri yazar.
+        $result = DB::transaction(function () use ($request, $companyId, $document) {
+            // Satır kilidi: aynı satış için iki çağrıdan yalnızca biri yazar.
             $locked = Document::where('company_id', $companyId)
                 ->where('id', $document->id)
                 ->lockForUpdate()
@@ -257,47 +261,118 @@ class QuickSaleController extends DocumentController
             $meta = $this->decodeQuickSaleMeta($locked);
 
             // Zaten resmileştirilmişse hiçbir şey yazılmaz (idempotent).
-            if (($meta['formalized'] ?? null) === true) {
-                return ['formalized' => false, 'document' => $locked];
+            if (($meta['formalized'] ?? null) === true && ! empty($meta['formalized_invoice_id'])) {
+                $existing = Document::where('company_id', $companyId)
+                    ->where('id', (int) $meta['formalized_invoice_id'])
+                    ->first();
+                abort_if(! $existing, 404, __('Belge bulunamadı.'));
+
+                return ['invoice' => $existing, 'created' => false];
             }
 
             abort_if(
-                $locked->type !== Document::TYPE_INVOICE || $locked->origin !== 'mrc',
+                $locked->type !== Document::TYPE_SALES_ORDER
+                    || $locked->origin !== 'mrc'
+                    || $locked->status === 'cancelled'
+                    || ($meta['formalized'] ?? null) === true,
                 404,
                 __('Belge bulunamadı.')
             );
 
-            // Formalizasyon = yalnızca metadata damgası. Belge serisi/durumu,
-            // satırları, stoğu ve ödemesi birebir korunur.
+            $locked->loadMissing('items');
+            $saleItems = $locked->items->values();
+            $lines = $saleItems->map(fn ($i) => [
+                'product_id' => $i->product_id,
+                'name' => $i->name,
+                'quantity' => (float) $i->quantity,
+                'unit_price' => (float) $i->unit_price,
+                'price_currency_code' => $i->price_currency_code,
+                'discount_rate' => (float) $i->discount_rate,
+                'tax_rate' => (float) $i->tax_rate,
+                'sort_order' => (int) $i->sort_order,
+            ])->all();
+
+            [$rebuilt, $totals] = $this->buildLines($companyId, $lines, true, $this->defaultTaxRate($request));
+
+            $payment = $this->paymentFor($companyId, $locked);
+            $paidTotal = $payment ? round((float) $payment->amount, 4) : 0.0;
+            $grand = round((float) $locked->grand_total, 4);
+            $status = $grand > 0 && $paidTotal >= $grand ? 'paid' : 'issued';
+
+            $issueDate = date('Y-m-d');
+            $invoice = Document::create([
+                'company_id' => $companyId,
+                'origin' => 'mrc',
+                'type' => Document::TYPE_INVOICE,
+                'serial' => Document::nextSerial($companyId, Document::TYPE_INVOICE, (int) date('Y')),
+                'party_id' => $locked->party_id,
+                'warehouse_id' => $locked->warehouse_id,
+                'status' => $status,
+                'issue_date' => $issueDate,
+                'due_date' => $this->dueDateFromTerm($issueDate, $this->defaultPaymentDays($request)),
+                'currency_code' => $locked->currency_code,
+                'exchange_rate' => $locked->exchange_rate,
+                'rate_date' => $locked->rate_date,
+                'subtotal' => $totals['subtotal'],
+                'discount_total' => $totals['discount_total'],
+                'tax_total' => $totals['tax_total'],
+                'grand_total' => $totals['grand_total'],
+                'notes' => $locked->notes,
+                'channel_meta' => json_encode(['formalized_from' => $locked->id], JSON_UNESCAPED_UNICODE),
+                'created_by' => $request->user()->id,
+                'converted_from_id' => $locked->id,
+            ]);
+            $this->forceMrcOrigin($invoice);
+            $invoice->update($totals);
+            $this->persistLines($companyId, $invoice, $rebuilt);
+
+            // COGS satış anında stok hareketiyle dondurulmuştu; kâr raporu fatura
+            // satırlarını okuduğundan aynı birim maliyeti faturaya taşırız.
+            foreach ($invoice->items()->orderBy('id')->get() as $index => $item) {
+                if ($saleItems[$index]?->cogs !== null) {
+                    $item->update(['cogs' => $saleItems[$index]->cogs]);
+                }
+            }
+
+            // KRİTİK: yeni payment YOK ve applyIssueEffects ÇAĞRILMAZ. Stok satış
+            // anında düşüldü; varsa tek tahsilatı faturaya TAŞI (rapor tutarlılığı).
+            if ($payment) {
+                $payment->update(['document_id' => $invoice->id]);
+            }
+
+            // Satış confirmed kalır; yalnız resmileştirme damgası eklenir.
             $meta['formalized'] = true;
             $meta['formalized_at'] = now()->toISOString();
+            $meta['formalized_invoice_id'] = $invoice->id;
             $locked->update([
                 'channel_meta' => json_encode($meta, JSON_UNESCAPED_UNICODE),
             ]);
 
-            return ['formalized' => true, 'document' => $locked->refresh()];
+            return ['invoice' => $invoice->refresh(), 'created' => true];
         });
 
-        $invoice = $result['document'];
-        $payment = $this->paymentFor($companyId, $invoice);
+        $invoice = $result['invoice'];
 
-        if ($result['formalized']) {
+        if ($result['created']) {
             ReportCache::bump($companyId);
-            // Audit::ACTIONS sabit listesinde `document.formalized` yok; mevcut
-            // `document.updated` eylemi resmileştirme izi olarak kullanılır.
-            Audit::fromRequest($request, 'document.updated', $companyId, $invoice, [
-                'serial' => $invoice->serial, 'type' => $invoice->type,
-                'via' => 'quick-sale-formalize', 'formalized' => true,
+            $sale = $invoice->sourceDocument;
+            Audit::fromRequest($request, 'document.converted', $companyId, $invoice, [
+                'from_serial' => $sale?->serial,
+                'from_type' => $sale?->type,
+                'to_serial' => $invoice->serial,
+                'to_type' => $invoice->type,
+                'via' => 'quick-sale-formalize',
             ]);
+            // Yazma köprüsü servis içinde dry_run ile korunur.
+            $this->dispatchTsoftWriteback($companyId, (int) $invoice->id);
         }
 
-        $tendered = $payment?->tendered_amount !== null
-            ? (float) $payment->tendered_amount
-            : null;
+        $payment = $this->paymentFor($companyId, $invoice);
+        $tendered = ($payment?->tendered_amount !== null) ? (float) $payment->tendered_amount : null;
         $grandNow = round((float) $invoice->grand_total, 4);
         $change = $payment?->change_amount !== null
             ? round((float) $payment->change_amount, 2)
-            : ($tendered !== null ? round($tendered - $grandNow, 2) : 0.0);
+            : ($tendered !== null ? round(max(0.0, $tendered - $grandNow), 2) : 0.0);
         $documentStatus = $invoice->status;
         $receiptUrl = "/api/v1/quick-sales/{$invoice->id}/receipt.pdf";
 

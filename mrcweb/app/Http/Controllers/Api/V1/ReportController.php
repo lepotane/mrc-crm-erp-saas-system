@@ -10,6 +10,7 @@ use App\Models\Document;
 use App\Models\Party;
 use App\Services\PartyBalance;
 use Carbon\Carbon;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
@@ -469,12 +470,35 @@ class ReportController extends Controller
     }
 
     /**
+     * Onaylı, mrc kaynaklı ve faturalaşmamış satış siparişi koşulu (rapor tarafı).
+     * PartyBalance ile aynı kural: Tsoft siparişleri ve converted_from_id ile
+     * faturalaşmış siparişler cariyi etkilemez.
+     *
+     * @param  Builder|\Illuminate\Database\Eloquent\Builder  $query
+     */
+    protected function scopeInformalSalesOrder($query, string $alias, int $companyId): void
+    {
+        $query->where("{$alias}.type", Document::TYPE_SALES_ORDER)
+            ->where("{$alias}.status", 'confirmed')
+            ->where("{$alias}.origin", 'mrc')
+            ->whereNotExists(function ($sub) use ($alias, $companyId) {
+                $sub->selectRaw('1')
+                    ->from('documents as inv')
+                    ->whereColumn('inv.converted_from_id', '=', "{$alias}.id")
+                    ->where('inv.company_id', $companyId)
+                    ->where('inv.type', Document::TYPE_INVOICE)
+                    ->whereNull('inv.deleted_at');
+            });
+    }
+
+    /**
      * Cari bakiye raporundaki tahsilat/ödeme alt sorgularının ortak gövdesi.
      *
      * Belgesiz ödemeler (avans) cariye girer. Belgeye bağlı ödemeler yalnızca
      * muhasebeleşmiş (issued/partially_paid/paid) ve yönle uyumlu bir belgeye
      * bağlıysa sayılır — aksi hâlde teklif/siparişe bağlı ödeme cariyi bozar.
-     * Yön kuralı PaymentController ile aynıdır.
+     * Yön kuralı PaymentController ile aynıdır; ek olarak onaylı mrc satış
+     * siparişine bağlı tahsilat (in) cariye girer.
      *
      * @param  array<int,string>  $types
      */
@@ -486,7 +510,7 @@ class ReportController extends Controller
             ->where('payments.company_id', $companyId)
             ->whereNull('payments.deleted_at')
             ->where('payments.direction', $direction)
-            ->where(function ($q) use ($companyId, $types) {
+            ->where(function ($q) use ($companyId, $types, $direction) {
                 $q->whereNull('payments.document_id')
                     ->orWhere(function ($q) use ($companyId, $types) {
                         $q->where('pdoc.company_id', $companyId)
@@ -494,6 +518,14 @@ class ReportController extends Controller
                             ->whereIn('pdoc.status', self::OPEN_STATUSES)
                             ->whereIn('pdoc.type', $types);
                     });
+
+                if ($direction === 'in') {
+                    $q->orWhere(function ($q) use ($companyId) {
+                        $q->where('pdoc.company_id', $companyId)
+                            ->whereNull('pdoc.deleted_at');
+                        $this->scopeInformalSalesOrder($q, 'pdoc', $companyId);
+                    });
+                }
             })
             ->groupBy('payments.party_id');
     }
@@ -531,7 +563,13 @@ class ReportController extends Controller
         $sales = DB::table('documents')
             ->selectRaw('party_id, SUM(grand_total) AS total')
             ->where('company_id', $companyId)->whereNull('deleted_at')
-            ->where('type', Document::TYPE_INVOICE)->whereIn('status', self::OPEN_STATUSES)
+            ->where(function ($q) use ($companyId) {
+                $q->where(function ($q) {
+                    $q->where('type', Document::TYPE_INVOICE)->whereIn('status', self::OPEN_STATUSES);
+                })->orWhere(function ($q) use ($companyId) {
+                    $this->scopeInformalSalesOrder($q, 'documents', $companyId);
+                });
+            })
             ->groupBy('party_id');
         $purchases = DB::table('documents')
             ->selectRaw('party_id, SUM(grand_total) AS total')
@@ -559,8 +597,14 @@ class ReportController extends Controller
                 SUM(CASE WHEN d.grand_total - COALESCE(pm.paid_total, 0) > 0 THEN 1 ELSE 0 END) AS open_count,
                 MIN(CASE WHEN d.grand_total - COALESCE(pm.paid_total, 0) > 0 THEN d.due_date END) AS oldest_due')
             ->where('d.company_id', $companyId)->whereNull('d.deleted_at')
-            ->whereIn('d.type', [Document::TYPE_INVOICE, Document::TYPE_PURCHASE])
-            ->whereIn('d.status', self::OPEN_STATUSES)
+            ->where(function ($q) use ($companyId) {
+                $q->where(function ($q) {
+                    $q->whereIn('d.type', [Document::TYPE_INVOICE, Document::TYPE_PURCHASE])
+                        ->whereIn('d.status', self::OPEN_STATUSES);
+                })->orWhere(function ($q) use ($companyId) {
+                    $this->scopeInformalSalesOrder($q, 'd', $companyId);
+                });
+            })
             ->groupBy('d.party_id');
 
         $query = Party::query()

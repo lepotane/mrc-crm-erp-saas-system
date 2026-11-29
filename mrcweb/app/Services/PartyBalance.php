@@ -15,7 +15,8 @@ use Illuminate\Support\Collection;
  * negatifse borcumuz. Formül:
  * balance = opening_balance + sales_issued_total − receipts_total
  *           − purchases_issued_total + payments_out_total
- * Yalnız issued/partially_paid/paid durumundaki belgeler sayılır. Ödemeler
+ * Yalnız issued/partially_paid/paid durumundaki belgeler ile onaylanmış,
+ * mrc kaynaklı ve henüz faturalaşmamış satış siparişleri sayılır. Ödemeler
  * belgesizse (avans) ya da yönle uyumlu, muhasebeleşmiş bir belgeye bağlıysa sayılır.
  */
 class PartyBalance
@@ -48,10 +49,14 @@ class PartyBalance
         $afterCurrency = round((float) ($after['by_currency'][$currency]['balance'] ?? $afterTotal), 4);
 
         $effect = 0.0;
-        $settled = in_array($document->status, ['issued', 'partially_paid', 'paid'], true);
+        $informalSale = $document->type === Document::TYPE_SALES_ORDER
+            && $document->status === 'confirmed'
+            && $document->origin === 'mrc'
+            && ! static::isFormalized($document);
+        $settled = in_array($document->status, ['issued', 'partially_paid', 'paid'], true) || $informalSale;
 
         if ($settled) {
-            if ($document->type === Document::TYPE_INVOICE) {
+            if ($document->type === Document::TYPE_INVOICE || $informalSale) {
                 $effect += (float) $document->grand_total;
             } elseif ($document->type === Document::TYPE_PURCHASE) {
                 $effect -= (float) $document->grand_total;
@@ -138,10 +143,50 @@ class PartyBalance
     {
         return Document::where('company_id', $companyId)
             ->whereIn('party_id', $partyIds)
-            ->whereIn('status', ['issued', 'partially_paid', 'paid'])
-            ->whereIn('type', [Document::TYPE_INVOICE, Document::TYPE_PURCHASE])
+            ->where(function ($q) use ($companyId) {
+                // Muhasebeleşmiş fatura/alım belgeleri.
+                $q->where(function ($q) {
+                    $q->whereIn('status', ['issued', 'partially_paid', 'paid'])
+                        ->whereIn('type', [Document::TYPE_INVOICE, Document::TYPE_PURCHASE]);
+                })
+                // Gayriresmî (mrc) satış: onaylandıysa ve henüz fatura kesilmediyse
+                // alacak olarak cariye girer. Tsoft siparişleri ve faturalaşan
+                // siparişler asla cariyi etkilemez (çift sayım olmasın).
+                    ->orWhere(function ($q) use ($companyId) {
+                        static::applyInformalSalesOrderGuard($q, 'documents', $companyId);
+                    });
+            })
             ->orderBy('due_date')
             ->orderBy('id');
+    }
+
+    /** converted_from_id ile bu siparişe kesilmiş (silinmemiş) fatura var mı? */
+    public static function isFormalized(Document $document): bool
+    {
+        return Document::where('company_id', $document->company_id)
+            ->where('type', Document::TYPE_INVOICE)
+            ->where('converted_from_id', $document->id)
+            ->whereNull('deleted_at')
+            ->exists();
+    }
+
+    /**
+     * Onaylı, mrc kaynaklı ve faturalaşmamış satış siparişi koşulu.
+     * Faturalaşma, converted_from_id = sipariş id olan bir fatura varlığıdır.
+     */
+    protected static function applyInformalSalesOrderGuard($query, string $alias, int $companyId): void
+    {
+        $query->where("{$alias}.type", Document::TYPE_SALES_ORDER)
+            ->where("{$alias}.status", 'confirmed')
+            ->where("{$alias}.origin", 'mrc')
+            ->whereNotExists(function ($sub) use ($alias, $companyId) {
+                $sub->selectRaw('1')
+                    ->from('documents as inv')
+                    ->whereColumn('inv.converted_from_id', '=', "{$alias}.id")
+                    ->where('inv.company_id', $companyId)
+                    ->where('inv.type', Document::TYPE_INVOICE)
+                    ->whereNull('inv.deleted_at');
+            });
     }
 
     /**
@@ -150,7 +195,9 @@ class PartyBalance
      * Belgeye bağlı ödemeler ise yalnızca muhasebeleşmiş ve yönle uyumlu bir belgeye
      * bağlıysa sayılır; aksi hâlde teklif/sipariş gibi bir belgeye bağlanan ödeme
      * (ör. sipariş ödemesi) cari bakiyesini bozardı. Yön kuralı PaymentController
-     * ile aynıdır: in → invoice/return, out → purchase/return.
+     * ile aynıdır: in → invoice/return, out → purchase/return. Ek olarak onaylı,
+     * mrc kaynaklı ve faturalaşmamış satış siparişlerine bağlı tahsilatlar (in)
+     * cariye girer; Tsoft siparişleri ve faturalaşmış siparişler girmez.
      */
     protected static function queryPayments(int $companyId, array $partyIds)
     {
@@ -162,6 +209,7 @@ class PartyBalance
             ->whereIn('payments.party_id', $partyIds)
             ->where(function ($q) use ($companyId, $openStatuses, $inTypes, $outTypes) {
                 $q->whereNull('payments.document_id')
+                    // Fatura/iade ve alım/iade belgelerine bağlı ödemeler.
                     ->orWhere(function ($q) use ($companyId, $openStatuses, $inTypes, $outTypes) {
                         $q->whereExists(function ($doc) use ($companyId, $openStatuses, $inTypes, $outTypes) {
                             $doc->selectRaw('1')
@@ -180,6 +228,18 @@ class PartyBalance
                                     });
                                 });
                         });
+                    })
+                    // Gayriresmî mrc satışına bağlı tahsilat.
+                    ->orWhere(function ($q) use ($companyId) {
+                        $q->where('payments.direction', Payment::DIRECTION_IN)
+                            ->whereExists(function ($doc) use ($companyId) {
+                                $doc->selectRaw('1')
+                                    ->from('documents')
+                                    ->whereColumn('documents.id', '=', 'payments.document_id')
+                                    ->where('documents.company_id', $companyId)
+                                    ->whereNull('documents.deleted_at');
+                                static::applyInformalSalesOrderGuard($doc, 'documents', $companyId);
+                            });
                     });
             });
     }
@@ -215,7 +275,8 @@ class PartyBalance
             $byCurrency[$ccy] ??= $bucket($ccy);
             $grand = round((float) $doc->grand_total, 4);
 
-            if ($doc->type === Document::TYPE_INVOICE) {
+            // Onaylı mrc satış siparişi de satış bacağıdır (fatura kesilmeden önce).
+            if ($doc->type === Document::TYPE_INVOICE || $doc->type === Document::TYPE_SALES_ORDER) {
                 $totals['sales_total'] = round($totals['sales_total'] + $grand, 4);
                 $byCurrency[$ccy]['sales'] = round($byCurrency[$ccy]['sales'] + $grand, 4);
             } else {

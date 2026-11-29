@@ -101,6 +101,49 @@ export async function submitReturn(client, doc, lines) {
     return res.data;
 }
 
+/**
+ * channel_meta backend'den dizi ya da JSON string gelebilir.
+ * İstemci tarafı koruma: bozuk/null değerde null döner.
+ */
+export function parseChannelMeta(doc) {
+    const raw = doc?.channel_meta;
+    if (!raw) return null;
+    let parsed = raw;
+    if (typeof raw === 'string') {
+        try { parsed = JSON.parse(raw); } catch { return null; }
+    }
+    return parsed && typeof parsed === 'object' ? parsed : null;
+}
+
+/**
+ * MRC'nin resmîleştirilmemiş satış fişi (confirm edilmiş sales_order).
+ * Satış anında fatura kesilmez; fiş yalnızca metadata ile işaretlenir.
+ * Eski kayıtlarda `origin` alanı listeye yansımadığı için metadata
+ * işaretlerini de kabul ederiz.
+ */
+export function isMrcInformalSale(doc) {
+    if (!doc || doc.type !== 'sales_order') return false;
+    if (doc.origin === 'mrc') return true;
+    const meta = parseChannelMeta(doc);
+    if (!meta) return false;
+    if (meta.formalized === true || meta.formalized === false) return true;
+    return ['mrc', 'quick-sale', 'pos'].includes(meta.origin)
+        || ['mrc', 'quick-sale', 'pos'].includes(meta.source)
+        || ['mrc', 'quick-sale', 'pos'].includes(meta.via);
+}
+
+/** Onaylanmış / kısmen tahsil edilmiş MRC satış fişine tahsilat alınabilir. */
+export function canCollect(doc) {
+    if (!isMrcInformalSale(doc)) return false;
+    if (!['confirmed', 'partially_paid'].includes(doc.status)) return false;
+    return parseChannelMeta(doc)?.formalized !== true;
+}
+
+/** Tahsilat fiilinin çeviri anahtarı (şablonda $t uygulanır). */
+export function collectLabel() {
+    return 'Tahsilat al';
+}
+
 // Satış akışındaki bir sonraki dönüştürme hedefi (yoksa null).
 export function convertTargetFor(doc) {
     if (!doc) return null;

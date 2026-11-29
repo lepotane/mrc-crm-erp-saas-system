@@ -4,6 +4,7 @@ namespace Tests\Feature\Api;
 
 use App\Models\Document;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class PaymentsTest extends TestCase
@@ -46,6 +47,62 @@ class PaymentsTest extends TestCase
         $this->apiPost("/api/v1/documents/{$doc['id']}/status", ['status' => 'issued'], $headers)->assertOk();
 
         return $doc;
+    }
+
+    protected function createConfirmedSalesOrder(array $headers, int $partyId, float $total): array
+    {
+        $doc = $this->apiPost('/api/v1/documents', [
+            'type' => 'sales_order',
+            'party_id' => $partyId,
+            'items' => [['name' => 'Hizmet', 'quantity' => 1, 'unit_price' => $total, 'tax_rate' => 0]],
+        ], $headers)->assertCreated()->json('document');
+
+        $this->apiPost("/api/v1/documents/{$doc['id']}/status", ['status' => 'confirmed'], $headers)->assertOk();
+
+        return $doc;
+    }
+
+    public function test_mrc_satis_siparisi_tahsilati_kabul_edilir_tsoft_ve_faturali_red(): void
+    {
+        $owner = $this->registerUser();
+        $headers = $this->headersFrom($owner);
+        $partyId = $this->createParty($headers);
+
+        $sale = $this->createConfirmedSalesOrder($headers, $partyId, 300);
+        $created = $this->apiPost('/api/v1/payments', [
+            'party_id' => $partyId, 'direction' => 'in', 'amount' => 120,
+            'document_id' => $sale['id'], 'method' => 'cash',
+        ], $headers)->assertCreated();
+
+        $this->assertSame('sales_order', $created->json('payment.document_type'));
+        $this->assertSame(180.0, round((float) $created->json('party_balance'), 4));
+
+        // Tsoft kaynaklı sipariş muhasebe dışı: 422.
+        $tsoft = $this->createConfirmedSalesOrder($headers, $partyId, 100);
+        DB::table('documents')->where('id', $tsoft['id'])->update(['origin' => 'tsoft']);
+        $this->apiPost('/api/v1/payments', [
+            'party_id' => $partyId, 'direction' => 'in', 'amount' => 50,
+            'document_id' => $tsoft['id'],
+        ], $headers)->assertStatus(422)
+            ->assertJsonPath('errors.document_id.0', "Bu satış siparişi Tsoft'tan aktarıldığı için ödeme bağlanamaz.");
+
+        // Faturalaşmış sipariş: ödeme faturaya bağlanmalı, siparişe değil.
+        $formalized = $this->createConfirmedSalesOrder($headers, $partyId, 150);
+        $companyId = Document::findOrFail($formalized['id'])->company_id;
+        Document::create([
+            'company_id' => $companyId, 'type' => Document::TYPE_INVOICE,
+            'serial' => 'FTR-2026-00001', 'party_id' => $partyId,
+            'status' => 'issued', 'issue_date' => date('Y-m-d'),
+            'currency_code' => 'TRY', 'exchange_rate' => 1,
+            'grand_total' => 150, 'subtotal' => 150, 'origin' => 'mrc',
+            'converted_from_id' => $formalized['id'],
+        ]);
+
+        $this->apiPost('/api/v1/payments', [
+            'party_id' => $partyId, 'direction' => 'in', 'amount' => 50,
+            'document_id' => $formalized['id'],
+        ], $headers)->assertStatus(422)
+            ->assertJsonPath('errors.document_id.0', 'Bu satış siparişi faturalaştırıldığı için ödeme bağlanamaz.');
     }
 
     public function test_tahsilat_alacagi_dusurur_belge_durumunu_gunceller(): void

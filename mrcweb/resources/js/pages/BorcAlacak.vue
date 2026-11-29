@@ -247,6 +247,68 @@
                 />
             </div>
 
+            <!-- MRC satış fişleri: resmî fatura kesilmeden confirm edilen
+                 sales_order'lar. Her satırın kendi tahsilat fiili vardır. -->
+            <div v-else-if="mainTab === 'fis'">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-3 pb-4 border-b border-white/[0.08] mb-2">
+                    <p class="text-xs text-[#94A3B8]">
+                        {{ $t('Satış anında fatura kesilmemiş fişler; tahsilat ayrı kaydedilir.') }}
+                    </p>
+                    <PillButton variant="ghost" size="sm" class="sm:ml-auto whitespace-nowrap" :loading="vouchersLoading" @click="fetchVoucherDocs">
+                        {{ $t('Yenile') }}
+                    </PillButton>
+                </div>
+                <div v-if="voucherError" class="mb-3 p-3 rounded-xl bg-[#C55050]/15 border border-[#C55050]/30 text-[#FFA0A0] text-xs font-semibold">
+                    {{ voucherError }}
+                </div>
+                <div v-if="vouchersLoading" class="space-y-2 py-4">
+                    <div v-for="i in 3" :key="i" class="h-14 bg-[#131722]/60 rounded-xl border border-white/5 animate-pulse"></div>
+                </div>
+                <div v-else-if="voucherDocs.length === 0" class="py-12 text-center text-sm font-bold text-white bg-[#131722]/40 rounded-xl border border-white/5">
+                    {{ $t('Kayıtlı satış fişi bulunamadı') }}
+                </div>
+                <div v-else class="overflow-x-auto -mx-4 sm:-mx-6 px-4 sm:px-6">
+                    <table class="w-full text-sm min-w-[820px]">
+                        <thead>
+                            <tr class="text-left text-[11px] uppercase tracking-wider text-[#64748B] border-b border-white/[0.08]">
+                                <th class="py-3 pr-3 font-semibold">{{ $t('Seri') }}</th>
+                                <th class="py-3 pr-3 font-semibold">{{ $t('Cari') }}</th>
+                                <th class="py-3 pr-3 font-semibold">{{ $t('Tarih') }}</th>
+                                <th class="py-3 pr-3 font-semibold text-right">{{ $t('Genel toplam') }}</th>
+                                <th class="py-3 pr-3 font-semibold">{{ $t('Durum') }}</th>
+                                <th class="py-3 font-semibold text-right">{{ $t('İşlemler') }}</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-white/[0.06]">
+                            <tr v-for="d in voucherDocs" :key="d.id" class="hover:bg-white/[0.03] transition-colors">
+                                <td class="py-3 pr-3 font-mono text-xs text-white">{{ d.serial }}</td>
+                                <td class="py-3 pr-3 text-white">{{ d.party_name || '-' }}</td>
+                                <td class="py-3 pr-3 text-[#CBD5E1] whitespace-nowrap">{{ formatDate(d.issue_date) }}</td>
+                                <td class="py-3 pr-3 text-right font-bold text-white whitespace-nowrap">{{ formatMoney(d.grand_total, d.currency_code) }}</td>
+                                <td class="py-3 pr-3">
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <StatusPill color="lime" :dot="false">{{ $t(voucherStatusLabel(d)) }}</StatusPill>
+                                        <StatusPill v-if="isMrcVoucher(d)" color="violet" :dot="false">MRC</StatusPill>
+                                        <StatusPill v-if="voucherFormalized(d)" color="lime" :dot="false">{{ $t('Resmileştirildi') }}</StatusPill>
+                                    </div>
+                                </td>
+                                <td class="py-3 text-right">
+                                    <button
+                                        v-if="!voucherFormalized(d)"
+                                        type="button"
+                                        @click="openVoucherCollection(d)"
+                                        class="px-3 py-1.5 rounded-full bg-[#B9FF66]/15 border border-[#B9FF66]/40 text-xs font-bold text-[#B9FF66] hover:bg-[#B9FF66]/25 transition-colors cursor-pointer"
+                                    >
+                                        {{ $t('Tahsilat al') }}
+                                    </button>
+                                    <span v-else class="text-[11px] text-[#64748B]">{{ $t('Resmileştirildi') }}</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
             <div v-else>
                 <BankAccountsCard :accounts="bankAccounts" :loading="accountsLoading" @changed="onAccountsChanged" />
             </div>
@@ -273,6 +335,49 @@
             @close="closePaymentForm"
             @submit="submitPayment"
         />
+
+        <!-- Satış fişi için satır bazlı hızlı tahsilat (PaymentForm belge
+             seçicisinde yalnız faturalar listelendiği için ayrı form kullanılır). -->
+        <div v-if="collectTarget" class="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs" @click.self="closeVoucherCollection">
+            <div class="bg-[#212738] border border-white/15 rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-[0_20px_50px_rgba(0,0,0,0.8)] space-y-5 max-h-[90vh] overflow-y-auto">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h3 class="text-base font-bold text-white">{{ $t('Tahsilat al') }}</h3>
+                        <p class="text-xs text-[#94A3B8] font-mono">{{ collectTarget.serial }}</p>
+                    </div>
+                    <button type="button" @click="closeVoucherCollection" class="p-2 rounded-full text-[#94A3B8] hover:text-white hover:bg-white/10 transition-colors cursor-pointer">
+                        <X class="w-5 h-5" />
+                    </button>
+                </div>
+                <div class="p-3 rounded-xl bg-[#131722] border border-white/10 text-xs text-[#94A3B8]">
+                    {{ collectTarget.party_name || '-' }} · {{ formatMoney(voucherOutstanding(collectTarget), collectTarget.currency_code) }} {{ $t('kalan') }}
+                </div>
+                <div v-if="collectError" class="p-3 rounded-xl bg-[#C55050]/15 border border-[#C55050]/30 text-[#FFA0A0] text-xs font-semibold">
+                    {{ collectError }}
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Tahsilat tutarı') }}</label>
+                    <input v-model.number="voucherAmount" type="number" min="0.01" step="0.01" class="w-full px-4 py-2.5 bg-[#131722] border border-white/10 rounded-xl text-white text-sm text-right focus:outline-none focus:ring-2 focus:ring-[#B9FF66]" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Yöntem') }}</label>
+                    <select v-model="voucherMethod" class="w-full px-4 py-2.5 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                        <option v-for="m in methodOptions" :key="m.value" :value="m.value">{{ $t(m.key) }}</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[#94A3B8] mb-1.5">{{ $t('Kasa / Banka') }}</label>
+                    <select v-model="voucherBankId" class="w-full px-4 py-2.5 bg-[#131722] border border-white/10 rounded-xl text-white text-sm cursor-pointer">
+                        <option :value="null">{{ $t('Hesapsız kaydet') }}</option>
+                        <option v-for="a in bankAccounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+                    </select>
+                </div>
+                <div class="flex items-center justify-end gap-3 pt-2 border-t border-white/[0.08]">
+                    <PillButton type="button" variant="ghost" size="md" :disabled="voucherCollectSaving" @click="closeVoucherCollection">{{ $t('Vazgeç') }}</PillButton>
+                    <PillButton type="button" variant="primary" size="md" :loading="voucherCollectSaving" :disabled="voucherCollectSaving || !(voucherAmount > 0)" @click="submitVoucherCollection">{{ $t('Tahsilat al') }}</PillButton>
+                </div>
+            </div>
+        </div>
 
         <div v-if="deletingPayment" class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
             <div class="bg-[#212738] border border-white/15 rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-[0_20px_50px_rgba(0,0,0,0.8)] space-y-5">
@@ -315,7 +420,7 @@ import { t } from '../i18n';
 import { formatMoney, formatDate, formatNumber } from '../utils/format';
 import { partyTypeLabelKey, partyTypeColor, AGING_BUCKETS, todayISO } from '../components/finance/financeUtils';
 import {
-    Plus, Check, AlertCircle, AlertTriangle, Search,
+    Plus, Check, AlertCircle, AlertTriangle, Search, X,
     TrendingUp, TrendingDown, Scale,
 } from 'lucide-vue-next';
 
@@ -324,6 +429,7 @@ const route = useRoute();
 const mainTabs = computed(() => [
     { value: 'bakiye', key: 'Cari Bakiyeler' },
     { value: 'hareket', key: 'Ödeme Hareketleri' },
+    { value: 'fis', key: 'Satış Fişleri' },
     { value: 'kasa', key: 'Kasa / Banka' },
 ]);
 
@@ -591,6 +697,130 @@ async function submitPayment({ payload, clientError }) {
         }
     } finally {
         paymentSaving.value = false;
+    }
+}
+
+// --- MRC satış fişleri (informal sales_order) + satır bazlı tahsilat ---
+const voucherDocs = ref([]);
+const vouchersLoading = ref(false);
+const voucherError = ref('');
+let voucherReq = 0;
+
+function parseDocMeta(d) {
+    const raw = d?.channel_meta;
+    if (!raw) return null;
+    let parsed = raw;
+    if (typeof raw === 'string') {
+        try { parsed = JSON.parse(raw); } catch { return null; }
+    }
+    return parsed && typeof parsed === 'object' ? parsed : null;
+}
+
+function isMrcVoucher(d) {
+    const meta = parseDocMeta(d);
+    if (d?.origin === 'mrc') return true;
+    if (!meta) return false;
+    if (meta.formalized === true || meta.formalized === false) return true;
+    return ['mrc', 'quick-sale', 'pos'].includes(meta.origin)
+        || ['mrc', 'quick-sale', 'pos'].includes(meta.source)
+        || ['mrc', 'quick-sale', 'pos'].includes(meta.via);
+}
+
+function voucherFormalized(d) {
+    return parseDocMeta(d)?.formalized === true;
+}
+
+function voucherStatusLabel(d) {
+    return d?.status === 'partially_paid' ? 'Kısmen ödendi' : 'Onaylandı';
+}
+
+function voucherOutstanding(d) {
+    if (!d) return 0;
+    return Math.max(0, Number(d.grand_total || 0) - Number(d.paid_total || 0));
+}
+
+async function fetchVoucherDocs() {
+    const reqId = ++voucherReq;
+    vouchersLoading.value = true;
+    voucherError.value = '';
+    try {
+        const res = await client.get('/documents', {
+            params: { type: 'sales_order', per_page: 100 },
+        });
+        if (reqId !== voucherReq) return;
+        voucherDocs.value = (res.data?.data || []).filter((d) =>
+            ['confirmed', 'partially_paid'].includes(d.status) && !voucherFormalized(d)
+        );
+    } catch (err) {
+        if (reqId !== voucherReq) return;
+        voucherDocs.value = [];
+        voucherError.value = err.response?.data?.message || t('Satış fişleri yüklenemedi.');
+    } finally {
+        if (reqId === voucherReq) vouchersLoading.value = false;
+    }
+}
+
+watch(mainTab, (tab) => {
+    if (tab === 'fis') fetchVoucherDocs();
+});
+
+const collectTarget = ref(null);
+const voucherAmount = ref(null);
+const voucherMethod = ref('cash');
+const voucherBankId = ref(null);
+const voucherCollectSaving = ref(false);
+const collectError = ref('');
+
+function openVoucherCollection(doc) {
+    if (!doc || voucherCollectSaving.value) return;
+    collectTarget.value = doc;
+    voucherAmount.value = voucherOutstanding(doc) || null;
+    voucherMethod.value = 'cash';
+    voucherBankId.value = null;
+    collectError.value = '';
+}
+
+function closeVoucherCollection() {
+    if (voucherCollectSaving.value) return;
+    collectTarget.value = null;
+    collectError.value = '';
+}
+
+async function submitVoucherCollection() {
+    if (voucherCollectSaving.value || !collectTarget.value) return;
+    const amount = Number(voucherAmount.value);
+    if (!(amount > 0)) {
+        collectError.value = t('Tutar sıfırdan büyük olmalıdır.');
+        return;
+    }
+    voucherCollectSaving.value = true;
+    collectError.value = '';
+    try {
+        const payload = {
+            party_id: collectTarget.value.party_id,
+            direction: 'in',
+            amount,
+            document_id: collectTarget.value.id,
+            method: voucherMethod.value,
+        };
+        if (voucherBankId.value) payload.bank_account_id = voucherBankId.value;
+        if (collectTarget.value.currency_code) payload.currency_code = collectTarget.value.currency_code;
+        await client.post('/payments', payload);
+        triggerSuccess(t('Tahsilat kaydedildi.'));
+        collectTarget.value = null;
+        collectError.value = '';
+        fetchVoucherDocs();
+        fetchPayments();
+        fetchBalances();
+        fetchAging();
+        if (drawerOpen.value) drawerRef.value?.refresh?.();
+    } catch (err) {
+        const bag = err.response?.data?.errors || {};
+        collectError.value = Object.values(bag).flat()[0]
+            || err.response?.data?.message
+            || t('Tahsilat alınamadı.');
+    } finally {
+        voucherCollectSaving.value = false;
     }
 }
 

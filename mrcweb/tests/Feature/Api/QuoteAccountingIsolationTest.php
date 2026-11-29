@@ -15,8 +15,9 @@ use Tests\TestCase;
 
 /**
  * Teklifin muhasebe yalıtımı: kabul edilen teklif cariyi/stok/ödemeyi etkilemez;
- * yalnızca fatura (ve iade/alım) tahsilat konusudur. Ayrıca teklif → fatura
- * dönüşümünün yeni taslak belge açıp yan etki üretmediğini doğrular.
+ * fatura (ve iade/alım) ile onaylı mrc satış siparişi tahsilat konusudur. Tsoft
+ * siparişleri muhasebe dışı kalır. Ayrıca teklif → fatura dönüşümünün yeni taslak
+ * belge açıp yan etki üretmediğini doğrular.
  */
 class QuoteAccountingIsolationTest extends TestCase
 {
@@ -85,6 +86,9 @@ class QuoteAccountingIsolationTest extends TestCase
         $partyId = $this->cari($ctx);
 
         $siparis = $this->belge($ctx, $partyId, 'sales_order', [$this->kalem()]);
+        $this->apiPost("/api/v1/documents/{$siparis['id']}/status", ['status' => 'confirmed'], $ctx['headers'])->assertOk();
+        // Tsoft siparişi gerçek satış olsa bile muhasebe dışıdır; cariyi etkilemez.
+        DB::table('documents')->where('id', $siparis['id'])->update(['origin' => 'tsoft']);
 
         // API yön kuralı izin vermediği için siparişe bağlı ödeme DB'den yazılır.
         Payment::create([
@@ -118,6 +122,32 @@ class QuoteAccountingIsolationTest extends TestCase
         $report = $this->apiGet('/api/v1/reports/party-balances', $ctx['headers'])->assertOk();
         $this->assertSame(-250.0, round((float) $report->json('totals.net_balance'), 4));
         $this->assertSame(-250.0, round((float) $report->json('data.0.balance'), 4));
+    }
+
+    public function test_onayli_mrc_satis_siparisi_ve_tahsilati_cariye_yansir(): void
+    {
+        $ctx = $this->firma();
+        $partyId = $this->cari($ctx);
+
+        $siparis = $this->belge($ctx, $partyId, 'sales_order', [$this->kalem()]);
+        $this->apiPost("/api/v1/documents/{$siparis['id']}/status", ['status' => 'confirmed'], $ctx['headers'])
+            ->assertOk();
+
+        // Gayriresmî satış alacak yaratır (2 × 100).
+        $this->assertSame(200.0, $this->bakiye($partyId));
+
+        $this->apiPost('/api/v1/payments', [
+            'party_id' => $partyId, 'direction' => 'in', 'amount' => 50,
+            'document_id' => $siparis['id'],
+        ], $ctx['headers'])->assertCreated();
+
+        $this->assertSame(150.0, $this->bakiye($partyId));
+        $this->assertSame(50.0, PartyBalance::for(Party::findOrFail($partyId))['totals']['receipts_total']);
+
+        // Rapor ve servis aynı sayıyı verir.
+        $report = $this->apiGet('/api/v1/reports/party-balances', $ctx['headers'])->assertOk();
+        $this->assertSame(150.0, round((float) $report->json('totals.net_balance'), 4));
+        $this->assertSame(150.0, round((float) $report->json('data.0.balance'), 4));
     }
 
     public function test_zorla_ihrac_edilen_teklif_ve_siparis_settle_edilmez(): void

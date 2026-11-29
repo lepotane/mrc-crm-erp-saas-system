@@ -40,6 +40,9 @@
                     <!-- Dış kanal (Tsoft) metadata'sı: yalnızca teknik/opak alanlar, kişisel veri yok. -->
                     <section v-if="channelMeta" class="p-4 bg-[#131722] rounded-2xl border border-white/10 space-y-2">
                         <h4 class="text-xs font-bold uppercase tracking-wider text-[#94A3B8]">{{ $t('Kanal') }}</h4>
+                        <div v-if="channelMeta.formalized === true || channelMeta.formalized_from != null" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#B9FF66]/15 border border-[#B9FF66]/40 text-[11px] font-bold text-[#B9FF66]">
+                            <Check class="w-3.5 h-3.5" /> {{ $t('Resmileştirildi') }}
+                        </div>
                         <div class="grid grid-cols-2 gap-2 text-xs">
                             <div v-if="doc.external_no" class="text-[#94A3B8]">{{ $t('Sipariş No') }}: <span class="text-white font-mono">{{ doc.external_no }}</span></div>
                             <div v-if="channelMeta.payment_method" class="text-[#94A3B8]">{{ $t('Ödeme yöntemi') }}: <span class="text-white">{{ channelMeta.payment_method }}</span></div>
@@ -162,6 +165,10 @@
                         <PillButton v-if="canReturn(doc)" variant="ghost" size="sm" :loading="saving" @click="$emit('returnDoc', doc)">
                             <Undo2 class="w-3.5 h-3.5" /> {{ $t('İade al') }}
                         </PillButton>
+                        <!-- MRC satış fişi: ayrı tahsilat. Üst katman ödeme formunu açar. -->
+                        <PillButton v-if="canCollect(doc)" variant="secondary" size="sm" @click="$emit('collect', doc)">
+                            <Wallet class="w-3.5 h-3.5" /> {{ $t(collectLabel()) }}
+                        </PillButton>
                         <PillButton variant="ghost" size="sm" @click="$emit('pdf', { doc, lang: pdfLang })">
                             <FileDown class="w-3.5 h-3.5" /> {{ $t('PDF indir') }}
                         </PillButton>
@@ -220,8 +227,9 @@ import { tIn } from '../../i18n';
 import {
     documentTypeLabel, documentTypeColor, documentStatusLabel, documentStatusColor,
     convertTargetFor, convertLabelFor, canReturn, calcLine, calcTotals, documentSerial, canCancel, statusActionsFor,
+    canCollect, collectLabel,
 } from './documentUtils';
-import { X, Check, Ban, Pencil, Trash2, FileDown, ArrowRightLeft, Undo2, Copy } from 'lucide-vue-next';
+import { X, Check, Ban, Pencil, Trash2, FileDown, ArrowRightLeft, Undo2, Copy, Wallet } from 'lucide-vue-next';
 
 const props = defineProps({
     open: { type: Boolean, default: false },
@@ -230,7 +238,7 @@ const props = defineProps({
     saving: { type: Boolean, default: false },
 });
 
-defineEmits(['close', 'issue', 'cancelDoc', 'statusAction', 'convert', 'returnDoc', 'edit', 'deleteRequest', 'pdf', 'deliveryNote', 'duplicate', 'refresh']);
+defineEmits(['close', 'issue', 'cancelDoc', 'statusAction', 'convert', 'returnDoc', 'collect', 'edit', 'deleteRequest', 'pdf', 'deliveryNote', 'duplicate', 'refresh']);
 
 // Çıktı dili : PDF + irsaliye bu dille üretilir.
 const pdfLang = ref('tr');

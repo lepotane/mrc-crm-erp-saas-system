@@ -3,8 +3,10 @@
 namespace Tests\Feature\Api;
 
 use App\Models\Document;
+use App\Models\Party;
 use App\Models\Payment;
 use App\Models\StockMovement;
+use App\Services\PartyBalance;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\RegistersCompany;
@@ -13,9 +15,9 @@ use Tests\TestCase;
 /**
  * HIZLI SATIŞ — resmileştirme adımı.
  *
- * Fatura satış anında ihraç edilmiş, stoğu düşülmüş ve tahsilatı bağlanmış olarak
- * oluşur. `POST /quick-sales/{document}/invoice` yalnızca metadata damgası vurur:
- * yeni belge, payment veya stok hareketi YAZMAZ. Tekrar çağrı idempotenttir.
+ * `POST /quick-sales/{document}/invoice` yalnız MRC kaynaklı, onaylı satış
+ * siparişini kabul eder; yeni FTR faturası açar, varsa tek payment'ı faturaya
+ * TAŞIR. Stok ve payment TEKRAR YAZILMAZ. Tekrar çağrı idempotenttir.
  */
 class QuickSaleInvoiceTest extends TestCase
 {
@@ -64,87 +66,147 @@ class QuickSaleInvoiceTest extends TestCase
         ], $ek);
     }
 
-    /** Yeni satışı tamamlar ve fatura id'sini döndürür. */
+    /** Yeni satışı tamamlar ve SATIŞ SİPARİŞİ id'sini döndürür. */
     protected function satisYap(array $ek = []): int
     {
         return (int) $this->apiPost('/api/v1/quick-sales', $this->satis($ek), $this->a['headers'])
             ->assertCreated()->json('sale.document.id');
     }
 
-    protected function resmiles(int $faturaId, ?array $headers = null): TestResponse
+    protected function resmiles(int $satisId, ?array $headers = null): TestResponse
     {
         return $this->apiPost(
-            "/api/v1/quick-sales/{$faturaId}/invoice",
+            "/api/v1/quick-sales/{$satisId}/invoice",
             [],
             $headers ?? $this->a['headers']
         );
     }
 
-    public function test_resmiletme_yeni_belge_payment_veya_stok_hareketi_yaratmaz(): void
+    public function test_resmiletme_yeni_fatura_acar_stok_ve_payment_tekrar_yazilmaz(): void
     {
-        $faturaId = $this->satisYap([
+        $satisId = $this->satisYap([
             'payment_method' => 'cash',
             'amount_tendered' => 250,
         ]);
 
-        $ilkDoc = Document::findOrFail($faturaId);
-        $seri = $ilkDoc->serial;
-        $odemeId = (int) Payment::where('document_id', $faturaId)->firstOrFail()->id;
+        $ilkDoc = Document::findOrFail($satisId);
+        $odemeId = (int) Payment::where('document_id', $satisId)->firstOrFail()->id;
 
-        $res = $this->resmiles($faturaId)->assertOk();
+        $res = $this->resmiles($satisId)->assertOk();
         $doc = $res->json('sale.document');
 
         $this->assertSame('Satış faturası resmileştirildi.', $res->json('message'));
-        $this->assertSame($faturaId, (int) $doc['id']);
-        $this->assertSame($seri, $doc['serial']);
+        $this->assertNotSame($satisId, (int) $doc['id']);
         $this->assertSame('invoice', $doc['type']);
+        $this->assertStringStartsWith('FTR-', $doc['serial']);
         $this->assertSame('paid', $doc['status']);
-        $this->assertNull($doc['converted_from_id']);
+        $this->assertSame($satisId, (int) $doc['converted_from_id']);
+        $this->assertSame($satisId, (int) $doc['channel_meta']['formalized_from']);
         $this->assertSame($odemeId, (int) $res->json('sale.payment.id'));
         $this->assertSame('paid', $res->json('sale.document_status'));
         $this->assertSame(10.0, (float) $res->json('change'));
-        $this->assertSame("/api/v1/quick-sales/{$faturaId}/receipt.pdf", $res->json('receipt_pdf_url'));
+        $this->assertSame("/api/v1/quick-sales/{$doc['id']}/receipt.pdf", $res->json('receipt_pdf_url'));
+        $this->assertSame($res->json('sale.receipt_pdf_url'), $res->json('receipt_pdf_url'));
 
-        // Yalnızca metadata damgası değişti; ödeme niyeti korundu.
-        $meta = $doc['channel_meta'];
+        // Satış onaylı kalır; damgası faturayı işaret eder.
+        $satis = $ilkDoc->fresh();
+        $this->assertSame('confirmed', $satis->status);
+        $meta = json_decode((string) $satis->channel_meta, true);
         $this->assertTrue($meta['formalized']);
         $this->assertNotNull($meta['formalized_at']);
-        $this->assertSame('cash', $meta['payment_method']);
-        $this->assertSame(250.0, (float) $meta['amount_tendered']);
-        $this->assertSame($doc['grand_total'], $ilkDoc->fresh()->grand_total);
+        $this->assertSame((int) $doc['id'], (int) $meta['formalized_invoice_id']);
 
-        // İkinci belge/payment/stok hareketi YOK.
-        $this->assertSame(1, Document::where('company_id', $this->a['company_id'])->count());
-        $this->assertSame(0, Document::where('company_id', $this->a['company_id'])
-            ->where('type', Document::TYPE_SALES_ORDER)->count());
+        // Satır/total kopyalandı, COGS korundu.
+        $this->assertSame($ilkDoc->items()->count(), Document::findOrFail($doc['id'])->items()->count());
+        $this->assertEqualsWithDelta((float) $ilkDoc->grand_total, (float) $doc['grand_total'], 0.01);
+        $this->assertNotNull(Document::findOrFail($doc['id'])->items()->first()->cogs);
+
+        // Yeni payment YOK: mevcut ödeme faturaya TAŞINDI.
         $this->assertSame(1, Payment::where('company_id', $this->a['company_id'])->count());
-        $this->assertSame($odemeId, (int) Payment::where('document_id', $faturaId)->firstOrFail()->id);
+        $this->assertSame($odemeId, (int) Payment::where('document_id', $doc['id'])->firstOrFail()->id);
+        $this->assertSame(0, Payment::where('document_id', $satisId)->count());
+
+        // Yeni stok hareketi YOK: tek çıkış satış anına ait.
+        $this->assertSame(2, Document::where('company_id', $this->a['company_id'])->count());
         $this->assertSame(1, StockMovement::where('company_id', $this->a['company_id'])
-            ->where('type', 'out')->where('reference', 'issue:'.$faturaId)->count());
+            ->where('type', 'out')->count());
+        $this->assertSame(1, StockMovement::where('company_id', $this->a['company_id'])
+            ->where('type', 'out')->where('reference', 'issue:'.$satisId)->count());
+        $this->assertSame(0, StockMovement::where('company_id', $this->a['company_id'])
+            ->where('reference', 'issue:'.$doc['id'])->count());
         $this->assertSame(8.0, (float) $this->apiGet("/api/v1/products/{$this->productId}", $this->a['headers'])
             ->assertOk()->json('product.stock_quantity'));
+
+        // Cari bakiye artık fatura + makbuz olarak görünür.
+        $bakiye = PartyBalance::for(Party::findOrFail($this->partyId));
+        $this->assertEqualsWithDelta(240.0, (float) $bakiye['totals']['sales_total'], 0.01);
+        $this->assertEqualsWithDelta(240.0, (float) $bakiye['totals']['receipts_total'], 0.01);
+        $this->assertSame(0.0, round((float) $bakiye['totals']['balance'], 4));
+    }
+
+    public function test_eksik_tahsilat_faturayi_issued_olarak_resmiles_tirir(): void
+    {
+        $satisId = $this->satisYap(['amount_tendered' => 10]);
+        $odemeId = (int) Payment::where('document_id', $satisId)->firstOrFail()->id;
+
+        $res = $this->resmiles($satisId)->assertOk();
+        $doc = $res->json('sale.document');
+
+        $this->assertSame('issued', $doc['status']);
+        $this->assertSame('issued', $res->json('sale.document_status'));
+        $this->assertSame($odemeId, (int) $res->json('sale.payment.id'));
+        $this->assertEqualsWithDelta(10.0, (float) $res->json('sale.payment.amount'), 0.01);
+        $this->assertSame(1, Payment::where('company_id', $this->a['company_id'])->count());
+
+        $bakiye = PartyBalance::for(Party::findOrFail($this->partyId));
+        $this->assertEqualsWithDelta(240.0, (float) $bakiye['totals']['sales_total'], 0.01);
+        $this->assertEqualsWithDelta(10.0, (float) $bakiye['totals']['receipts_total'], 0.01);
+        $this->assertEqualsWithDelta(230.0, (float) $bakiye['totals']['balance'], 0.01);
+    }
+
+    public function test_kredi_satisinda_odeme_olmadan_resmilesme_olur(): void
+    {
+        $satisId = $this->satisYap();
+
+        $res = $this->resmiles($satisId)->assertOk();
+
+        $this->assertSame('invoice', $res->json('sale.document.type'));
+        $this->assertSame('issued', $res->json('sale.document.status'));
+        $this->assertNull($res->json('sale.payment'));
+        $this->assertSame(0.0, (float) $res->json('change'));
+        $this->assertSame(0, Payment::where('company_id', $this->a['company_id'])->count());
+
+        $bakiye = PartyBalance::for(Party::findOrFail($this->partyId));
+        $this->assertEqualsWithDelta(240.0, (float) $bakiye['totals']['sales_total'], 0.01);
+        $this->assertSame(0.0, round((float) $bakiye['totals']['receipts_total'], 4));
+        $this->assertEqualsWithDelta(240.0, (float) $bakiye['totals']['balance'], 0.01);
     }
 
     public function test_ikinci_resmiletme_cagrisi_idempotenttir(): void
     {
-        $faturaId = $this->satisYap(['amount_tendered' => 250]);
+        $satisId = $this->satisYap(['amount_tendered' => 250]);
 
-        $ilk = $this->resmiles($faturaId)->assertOk();
+        $ilk = $this->resmiles($satisId)->assertOk();
+        $faturaId = (int) $ilk->json('sale.document.id');
         $seri = $ilk->json('sale.document.serial');
         $odemeId = (int) $ilk->json('sale.payment.id');
-        $damga = $ilk->json('sale.document.channel_meta.formalized_at');
+        $damga = $ilk->json('sale.document.channel_meta.formalized_from') === $satisId
+            ? json_decode((string) Document::findOrFail($satisId)->channel_meta, true)['formalized_at']
+            : null;
 
-        $ikinci = $this->resmiles($faturaId)->assertOk();
+        $ikinci = $this->resmiles($satisId)->assertOk();
 
         $this->assertSame($faturaId, (int) $ikinci->json('sale.document.id'));
         $this->assertSame($seri, $ikinci->json('sale.document.serial'));
         $this->assertSame($odemeId, (int) $ikinci->json('sale.payment.id'));
         $this->assertSame($ilk->json('receipt_pdf_url'), $ikinci->json('receipt_pdf_url'));
         $this->assertSame(10.0, (float) $ikinci->json('change'));
-        $this->assertSame($damga, $ikinci->json('sale.document.channel_meta.formalized_at'));
 
-        // Tek fatura, tek payment, tek stok çıkışı; stok yeniden düşmedi.
-        $this->assertSame(1, Document::where('company_id', $this->a['company_id'])->count());
+        $satisMeta = json_decode((string) Document::findOrFail($satisId)->channel_meta, true);
+        $this->assertSame($damga, $satisMeta['formalized_at']);
+
+        // Tek satış + tek fatura, tek payment, tek stok çıkışı.
+        $this->assertSame(2, Document::where('company_id', $this->a['company_id'])->count());
         $this->assertSame(1, Payment::where('company_id', $this->a['company_id'])->count());
         $this->assertSame(1, StockMovement::where('company_id', $this->a['company_id'])
             ->where('type', 'out')->count());
@@ -152,29 +214,38 @@ class QuickSaleInvoiceTest extends TestCase
             ->assertOk()->json('product.stock_quantity'));
     }
 
-    public function test_yanlis_belge_turu_veya_baska_firma_404_doner(): void
+    public function test_yanlis_tur_tsoft_iptal_veya_baska_firma_404_doner(): void
     {
-        // Fatura olmayan belge (teklif) resmileştirilemez.
+        // Fatura/sipariş olmayan belge (teklif) resmileştirilemez.
         $teklifId = $this->apiPost('/api/v1/documents', [
             'type' => 'quote',
             'party_id' => $this->partyId,
             'items' => [['name' => 'Teklif kalemi', 'quantity' => 1, 'unit_price' => 100]],
         ], $this->a['headers'])->assertCreated()->json('document.id');
-
         $this->resmiles((int) $teklifId)->assertNotFound();
 
-        // Başka firmanın faturası görünmez/yazılmaz.
-        $faturaId = $this->satisYap();
+        // Tsoft içe aktarımı siparişi asla informal satış değildir.
+        $tsoftId = $this->apiPost('/api/v1/documents', [
+            'type' => 'sales_order',
+            'party_id' => $this->partyId,
+            'items' => [['name' => 'Tsoft siparişi', 'quantity' => 1, 'unit_price' => 100]],
+        ], $this->a['headers'])->assertCreated()->json('document.id');
+        Document::whereKey($tsoftId)->update(['origin' => 'tsoft']);
+        $this->resmiles((int) $tsoftId)->assertNotFound();
+
+        // İptal edilmiş MRC siparişi resmileştirilemez.
+        $iptalId = $this->satisYap();
+        Document::whereKey($iptalId)->update(['status' => 'cancelled']);
+        $this->resmiles($iptalId)->assertNotFound();
+
+        // Başka firmanın siparişi görünmez/yazılmaz.
+        $satisId = $this->satisYap();
         $b = $this->register('pos-fatura-b@firma.test', 'Pos Fatura B Firmasi');
-        $this->resmiles($faturaId, $b['headers'])->assertNotFound();
+        $this->resmiles($satisId, $b['headers'])->assertNotFound();
 
-        $this->assertSame(1, Document::where('company_id', $this->a['company_id'])
+        $this->assertSame(0, Document::where('company_id', $this->a['company_id'])
             ->where('type', Document::TYPE_INVOICE)->count());
-        $this->assertSame(1, Payment::where('company_id', $this->a['company_id'])->count());
+        $this->assertSame(0, Payment::where('company_id', $this->a['company_id'])->count());
         $this->assertSame(0, Document::where('company_id', $b['company_id'])->count());
-
-        // Başka firmanın denemesi A firmasının damgasını değiştirmedi.
-        $meta = json_decode((string) Document::findOrFail($faturaId)->channel_meta, true);
-        $this->assertFalse($meta['formalized']);
     }
 }
