@@ -138,10 +138,40 @@
                             </button>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <select v-model="line.product_id" @change="onProductChange(line)" class="w-full px-3 py-2 bg-[#212738] border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-[#B9FF66] cursor-pointer">
-                                <option :value="null">{{ $t('Seçiniz') }}</option>
-                                <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
-                            </select>
+                            <!-- AJAX ürün araması: 2.380 ürünü listeden aramak yerine
+                                 sunucuda 'search' ile bul, satıra tıkla. -->
+                            <div class="relative product-search">
+                                <input
+                                    :value="productQueryFor(line)"
+                                    type="text"
+                                    :placeholder="$t('Ürün adı, SKU veya barkod ile ara...')"
+                                    class="w-full px-3 py-2 bg-[#212738] border border-white/10 rounded-xl text-white text-sm placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#B9FF66]"
+                                    @input="onProductInput(line, $event)"
+                                    @focus="openProductDropdown(line)"
+                                    @keydown.esc="closeProductDropdown(line)"
+                                />
+                                <div
+                                    v-if="productDropdownFor(line) && filteredProductsFor(line).length"
+                                    class="absolute z-30 left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl bg-[#212738] border border-white/15 shadow-[0_18px_40px_rgba(0,0,0,0.6)]"
+                                >
+                                    <button
+                                        v-for="p in filteredProductsFor(line)"
+                                        :key="p.id"
+                                        type="button"
+                                        class="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-white/[0.06] cursor-pointer"
+                                        @click="selectProduct(line, p)"
+                                    >
+                                        <span class="min-w-0">
+                                            <span class="block text-xs font-bold text-white truncate">{{ p.name }}</span>
+                                            <span class="block text-[10px] text-[#64748B] truncate">{{ p.sku || '' }} · {{ p.barcode || '' }}</span>
+                                        </span>
+                                        <span class="text-[11px] font-bold text-[#B9FF66] shrink-0">{{ formatMoney(p.sale_price || 0, form.currency_code) }}</span>
+                                    </button>
+                                </div>
+                                <p v-if="productDropdownFor(line) && !filteredProductsFor(line).length && productQueries[lineKey(line)]" class="absolute z-30 left-0 right-0 top-full mt-1 px-3 py-2 rounded-xl bg-[#212738] border border-white/15 text-[11px] text-[#94A3B8]">
+                                    {{ $t('Ürün bulunamadı.') }}
+                                </p>
+                            </div>
                             <input v-model="line.name" type="text" :placeholder="$t('Ürün adı girin...')" class="w-full px-3 py-2 bg-[#212738] border border-white/10 rounded-xl text-white text-sm placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#B9FF66]" />
                         </div>
                         <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -171,14 +201,14 @@
                         </div>
 
                         <!-- Kalem bazlı fiyat sınıfı -->
-                        <div v-if="urunSiniflari(products.find((x) => x.id === line.product_id)).length > 1" class="flex items-center gap-2">
+                        <div v-if="urunSiniflari(productById(line.product_id)).length > 1" class="flex items-center gap-2">
                             <label class="text-[10px] font-semibold text-[#94A3B8]">{{ $t('Fiyat Sınıfı') }}</label>
                             <select
                                 v-model="line.price_currency_code"
                                 @change="kalemFiyatSinifiDegisti(line)"
                                 class="px-2 py-1 bg-[#212738] border border-white/10 rounded-lg text-white text-[10px] font-bold focus:outline-none focus:ring-1 focus:ring-[#B9FF66] cursor-pointer"
                             >
-                                <option v-for="ccy in urunSiniflari(products.find((x) => x.id === line.product_id))" :key="ccy" :value="ccy">
+                                <option v-for="ccy in urunSiniflari(productById(line.product_id))" :key="ccy" :value="ccy">
                                     {{ paraBirimiEtiketi(ccy) }}
                                 </option>
                             </select>
@@ -283,6 +313,99 @@ const partyQuery = ref('');
 const partyDropdownOpen = ref(false);
 const remoteParties = ref([]); // AJAX ile bulunan taze cariler (prop havuzuyla birleştirilir)
 let partySearchTimer = null;
+
+// Satır başına ürün araması: prop havuzu + AJAX sonuçları tek havuzda tutulur.
+const productPool = ref([]);
+const productQueries = reactive({});
+const productDropdowns = reactive({});
+const productSearchTimers = {};
+
+const lineKeys = new WeakMap();
+let lineSeq = 0;
+function lineKey(line) {
+    if (!lineKeys.has(line)) lineKeys.set(line, `_${++lineSeq}`);
+    return lineKeys.get(line);
+}
+
+function syncProductPool() {
+    const seen = new Set();
+    const merged = [];
+    for (const p of [...(productResultsAll.value || []), ...props.products]) {
+        if (p && p.id && !seen.has(p.id)) { seen.add(p.id); merged.push(p); }
+    }
+    productPool.value = merged;
+}
+
+const productResultsAll = ref([]);
+watch(() => props.products, syncProductPool, { immediate: true, deep: false });
+
+function productById(id) {
+    return productPool.value.find((x) => x.id === id) || props.products.find((x) => x.id === id) || null;
+}
+
+function productQueryFor(line) {
+    return productQueries[lineKey(line)] || '';
+}
+
+function productDropdownFor(line) {
+    return !!productDropdowns[lineKey(line)];
+}
+
+function openProductDropdown(line) {
+    productDropdowns[lineKey(line)] = true;
+}
+
+function closeProductDropdown(line) {
+    productDropdowns[lineKey(line)] = false;
+}
+
+function filteredProductsFor(line) {
+    const key = lineKey(line);
+    const q = (productQueries[key] || '').trim().toLocaleLowerCase('tr');
+    const pool = productPool.value;
+    if (!q) return pool.slice(0, 12);
+    const hits = pool.filter((p) => [p.name, p.sku, p.barcode, p.code]
+        .some((v) => v && String(v).toLocaleLowerCase('tr').includes(q)));
+    return hits.slice(0, 20);
+}
+
+function onProductInput(line, event) {
+    const value = event?.target?.value ?? '';
+    const key = lineKey(line);
+    productQueries[key] = value;
+    productDropdowns[key] = true;
+    // Yazmaya başlayınca önceki seçim geçersiz (eski ürünle satış yapılmasın).
+    line.product_id = null;
+    clearTimeout(productSearchTimers[key]);
+    const q = value.trim();
+    if (q.length < 2) return;
+    productSearchTimers[key] = setTimeout(async () => {
+        try {
+            const res = await client.get('/products', { params: { search: q, per_page: 20 } });
+            const list = res.data?.data || [];
+            const seen = new Set(productResultsAll.value.map((p) => p.id));
+            for (const p of list) {
+                if (p?.id && !seen.has(p.id)) { seen.add(p.id); productResultsAll.value.push(p); }
+            }
+            syncProductPool();
+        } catch { /* mevcut havuz korunur */ }
+    }, 250);
+}
+
+function selectProduct(line, product) {
+    const key = lineKey(line);
+    productQueries[key] = product.name || '';
+    productDropdowns[key] = false;
+    selectLineProduct(line, product);
+}
+
+function selectLineProduct(line, product) {
+    if (!product) return;
+    line.product_id = product.id;
+    onProductChange(line);
+}
+
+
 const scannerOpen = ref(false);
 const barcodeInput = ref('');
 const scanFeedback = ref('');
@@ -320,6 +443,7 @@ async function addProductByCode(rawCode) {
         return;
     }
 
+    rememberProduct(match);
     addProductToLines(match);
 }
 
@@ -358,10 +482,18 @@ function addProductToLines(match) {
 }
 
 /** BarcodeScanner `resolve` olayı ürün nesnesiyle gelir (id/name/barcode/sku). */
+function rememberProduct(product) {
+    if (!product?.id) return;
+    if (productResultsAll.value.some((p) => p.id === product.id)) return;
+    productResultsAll.value.push(product);
+    syncProductPool();
+}
+
 function onCameraBarcodeResolved(product) {
     scannerOpen.value = false;
     if (!product) return;
     // Ürün tarayıcı tarafından zaten çözümlendi; ikinci bir API araması yapılmaz.
+    rememberProduct(product);
     addProductToLines(product);
 }
 
@@ -396,7 +528,10 @@ function searchPartiesRemote(q) {
 }
 
 watch(partyQuery, (v) => searchPartiesRemote(v.trim()));
-onBeforeUnmount(() => clearTimeout(partySearchTimer));
+onBeforeUnmount(() => {
+    clearTimeout(partySearchTimer);
+    Object.values(productSearchTimers).forEach(clearTimeout);
+});
 
 const filteredParties = computed(() => {
     const q = partyQuery.value.trim().toLocaleLowerCase('tr');
@@ -422,7 +557,7 @@ const totals = computed(() => calcTotals(form.lines));
 const hasTrackedProduct = computed(() =>
     form.lines.some((l) => {
         if (!l.product_id) return false;
-        const p = props.products.find((x) => x.id === l.product_id);
+        const p = productById(l.product_id);
         return p ? p.track_inventory !== false : false;
     })
 );
@@ -438,7 +573,7 @@ function selectParty(p) {
 }
 
 function onProductChange(line) {
-    const p = props.products.find((x) => x.id === line.product_id);
+    const p = productById(line.product_id);
     if (!p) return;
     if (!line.name) line.name = p.name || '';
     if (!line.unit) line.unit = p.unit?.code || p.unit?.name || line.unit;
@@ -481,7 +616,7 @@ function urunSiniflari(urun) {
 /** Belge düzeyinde fiyat sınıfı değişti → tüm satırlar güncellenir. */
 function belgeFiyatSinifiDegisti() {
     form.lines.forEach((line) => {
-        const p = props.products.find((x) => x.id === line.product_id);
+        const p = productById(line.product_id);
         if (!p) return;
         const fiyat = urunSinifFiyati(p, form.price_currency_code);
         if (fiyat === null) return;
@@ -492,7 +627,7 @@ function belgeFiyatSinifiDegisti() {
 
 /** Tek kalemin fiyat sınıfı değişti. */
 function kalemFiyatSinifiDegisti(line) {
-    const p = props.products.find((x) => x.id === line.product_id);
+    const p = productById(line.product_id);
     if (!p) return;
     const fiyat = urunSinifFiyati(p, line.price_currency_code);
     if (fiyat !== null) line.unit_price = fiyat;
@@ -523,6 +658,10 @@ function resetForm() {
         form.notes = src.notes || '';
         const srcLines = src.lines || src.items || [];
         form.lines = srcLines.length ? orderLinesForEdit(srcLines) : [blankLine(companySettings.value.default_tax_rate)];
+        // Düzenlemede seçili ürünlerin adı arama kutusunda görünsün.
+        form.lines.forEach((line) => {
+            if (line.product_id) productQueries[lineKey(line)] = line.name || '';
+        });
     } else {
         form.type = props.allowTypes[0] || 'quote';
         form.party_id = null;

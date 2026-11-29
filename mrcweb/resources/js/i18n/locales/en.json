@@ -876,6 +876,7 @@
   "Bul": "Find",
   "Elle barkod / kod yazın": "Type barcode / code manually",
   "Ürün bulunamadı.": "Product not found.",
+  "Ürün adı, SKU veya barkod ile ara...": "Search by product name, SKU or barcode...",
   "Bu kodda ürün yok.": "No product for this code.",
   "Kamera bu cihazda açılamıyor; kodu elle yazın.": "Camera unavailable on this device; type the code manually.",
   "Kamera izni verilmedi.": "Camera permission denied.",
