@@ -161,10 +161,21 @@
                     <p class="text-xl font-black text-[#B9FF66]">{{ formatMoney(change, posCcy) }}</p>
                 </div>
             </div>
-            <PillButton class="mt-4 w-full" variant="primary" size="lg" :loading="saving" :disabled="!partyId || !lines.length" @click="submit">
+            <PillButton
+                v-if="!sale"
+                class="mt-4 w-full"
+                variant="primary"
+                size="lg"
+                :loading="saving"
+                :disabled="!partyId || !lines.length || saving"
+                @click="submit"
+            >
                 {{ $t('Satışı Bitir') }} · {{ formatMoney(totals.grand, posCcy) }}
             </PillButton>
             <p v-if="!partyId" class="text-[11px] text-[#64748B] mt-2">{{ $t('Önce müşteri seçin.') }}</p>
+            <p v-if="sale" class="text-[11px] text-[#64748B] mt-2">
+                {{ $t('Yeni satış için fişi değiştirin veya Yeni Satış butonuna basın.') }}
+            </p>
         </Card>
 
         <!-- Sonuç: sipariş → faturalandır; fatura → fiş işlemleri -->
@@ -493,7 +504,10 @@ function addFirst() {
 }
 
 async function submit() {
+    if (saving.value) return;
+    if (sale.value) return; // değişiklik olmadan ikinci satış engelli
     saving.value = true;
+    FORM_WATCH_ARMED = false;
     error.value = '';
     try {
         const payload = {
@@ -520,6 +534,9 @@ async function submit() {
             || t('Satış kaydedilemedi.');
     } finally {
         saving.value = false;
+        // Form watcher'ı satış sonrası yeniden kollar; submit'in kendi
+        // değişiklikleri "yeni satış" sayılmasın diye bir tick bekler.
+        window.setTimeout(() => { FORM_WATCH_ARMED = true; }, 0);
     }
 }
 
@@ -597,15 +614,43 @@ async function shareReceipt() {
 }
 
 function reset() {
+    partyId.value = '';
+    partyQuery.value = '';
     lines.value = [];
-    sale.value = null;
-    saleChange.value = 0;
+    results.value = [];
+    query.value = '';
+    method.value = 'cash';
     tendered.value = null;
     bankAccountId.value = '';
+    sale.value = null;
+    saleChange.value = 0;
+    saving.value = false;
     invoicing.value = false;
+    printing.value = '';
+    error.value = '';
     toast.value = '';
     clearTimeout(toastTimer);
+    formVersion.value += 1;
 }
+
+// Kayıt sonrası form değiştirilmedikçe "Satışı Bitir" gizli kalır.
+// Müşteri/ürün/ödeme değişirse yeni satış niyeti doğar ve buton geri gelir.
+const formVersion = ref(0);
+let FORM_WATCH_ARMED = true;
+
+watch(
+    [partyId, lines, method, tendered, bankAccountId],
+    () => {
+        if (!FORM_WATCH_ARMED || !sale.value || saving.value || invoicing.value) return;
+        // Faturalandırılmış bir fişin ekranını bozmamak için yalnız sipariş
+        // aşamasında form değişimi yeni satış sayılır.
+        if (!isSalesOrder.value) return;
+        sale.value = null;
+        saleChange.value = 0;
+        formVersion.value += 1;
+    },
+    { deep: true },
+);
 
 onMounted(async () => {
     loadCompanySettings();
