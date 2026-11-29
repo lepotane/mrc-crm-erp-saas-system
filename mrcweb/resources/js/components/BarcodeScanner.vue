@@ -321,16 +321,27 @@ function confirm(product) {
     notice.value = '';
 }
 
+// Kapatma isteği "kesin": bir sonraki watch/izin geri çağrısı kamerayı
+// yeniden başlatmasın (iOS izin diyaloğu kapanırken start() yarış yapıyordu).
+let closing = false;
+let openingToken = 0;
+
 async function close() {
+    closing = true;
+    openingToken += 1;
     scanner.stop();
     emit('close');
 }
 
 watch(() => props.open, async (v) => {
     if (!v) {
+        closing = true;
+        openingToken += 1;
         scanner.stop();
         return;
     }
+    closing = false;
+    const token = ++openingToken;
     found.value = null;
     notice.value = '';
     manual.value = '';
@@ -338,7 +349,9 @@ watch(() => props.open, async (v) => {
     // iOS + kullanıcı canlı kamerayı seçtiyse Android gibi akışı başlat.
     if (useLiveOnIOS.value) {
         await nextTick();
+        if (closing || token !== openingToken) return;
         if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
+        if (closing || token !== openingToken) return;
         if (!videoEl.value || !isScannerSupported()) {
             noticeOk.value = false;
             notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
@@ -361,7 +374,9 @@ watch(() => props.open, async (v) => {
     // Teleport içindeki video bir sonraki DOM güncellemesinde oluşur;
     // 'pre' flush ile videoEl-null kalır ve kamera hiç açılmaz.
     await nextTick();
+    if (closing || token !== openingToken) return;
     if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
+    if (closing || token !== openingToken) return;
     if (!isScannerSupported()) {
         noticeOk.value = false;
         notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
@@ -376,7 +391,11 @@ watch(() => props.open, async (v) => {
     await scanner.start(videoEl.value, onDetect);
 }, { flush: 'post' });
 
-onBeforeUnmount(() => scanner.stop());
+onBeforeUnmount(() => {
+    closing = true;
+    openingToken += 1;
+    scanner.stop();
+});
 
 defineExpose({ lookup });
 </script>
