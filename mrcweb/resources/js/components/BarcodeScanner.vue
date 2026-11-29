@@ -28,7 +28,17 @@
             <div class="relative grow flex items-center justify-center overflow-hidden px-4">
                 <!-- iOS: canlı getUserMedia akışı açılmaz. Fotoğraf çekme birincil yöntem;
                      izin/her açılışta sorulmaz ve yeşil-turuncu gizlilik ışığı yanmaz. -->
-                <div v-if="preferNativeCapture" class="w-full max-w-sm p-6 rounded-3xl bg-white/[0.04] border border-white/10 text-center space-y-4">
+                <div v-if="useLiveOnIOS" class="relative grow flex items-center justify-center overflow-hidden">
+                    <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted autoplay></video>
+                    <div class="relative w-64 h-40 rounded-2xl border-2 border-[#B9FF66] shadow-[0_0_30px_rgba(185,255,102,0.35)]">
+                        <span class="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-[#B9FF66] rounded-tl-xl"></span>
+                        <span class="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-[#B9FF66] rounded-tr-xl"></span>
+                        <span class="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-[#B9FF66] rounded-bl-xl"></span>
+                        <span class="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-[#B9FF66] rounded-br-xl"></span>
+                    </div>
+                    <p v-if="scanner.usingFallback.value" class="absolute bottom-2 text-[11px] text-[#94A3B8]">{{ $t('Uyumluluk modu') }}</p>
+                </div>
+                <div v-else-if="preferNativeCapture" class="w-full max-w-sm p-6 rounded-3xl bg-white/[0.04] border border-white/10 text-center space-y-4">
                     <div class="mx-auto w-14 h-14 rounded-2xl bg-[#B9FF66]/15 flex items-center justify-center">
                         <Camera class="w-7 h-7 text-[#B9FF66]" />
                     </div>
@@ -46,6 +56,16 @@
                     >
                         {{ $t('Fotoğraf çekip oku') }}
                     </button>
+                    <button
+                        type="button"
+                        class="w-full px-4 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-xs font-bold text-[#94A3B8] hover:text-white"
+                        @click="enableLiveCamera"
+                    >
+                        {{ $t('Canlı kamerayı kullan') }}
+                    </button>
+                    <p class="text-[10px] leading-relaxed text-[#64748B]">
+                        {{ $t('Canlı kamera her açılışta izin ister ve iOS kamera göstergesini yakar; görüntü kaydedilmez.') }}
+                    </p>
                 </div>
                 <template v-else>
                     <video ref="videoEl" class="absolute inset-0 w-full h-full object-cover" playsinline muted autoplay></video>
@@ -99,12 +119,20 @@
                     @change="scanPhoto"
                 />
                 <button
-                    v-if="!preferNativeCapture"
+                    v-if="!preferNativeCapture || useLiveOnIOS"
                     type="button"
                     class="w-full px-3 py-2 rounded-xl bg-white/5 text-[11px] font-bold text-[#B9FF66] hover:bg-white/10"
                     @click="openNativeCamera"
                 >
                     {{ $t('Fotoğraf çekip oku') }}
+                </button>
+                <button
+                    v-if="useLiveOnIOS"
+                    type="button"
+                    class="w-full px-3 py-2 rounded-xl bg-white/5 text-[11px] font-bold text-[#94A3B8] hover:text-white"
+                    @click="disableLiveCamera"
+                >
+                    {{ $t('Fotoğraf yöntemine dön') }}
                 </button>
                 <p class="pt-1 text-center text-[10px] leading-relaxed text-[#64748B]">
                     {{ $t('Kamera yalnızca barkod okumak için kullanılır; görüntü kaydedilmez veya saklanmaz.') }}
@@ -144,6 +172,36 @@ const looking = ref(false);
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 const preferNativeCapture = computed(() => isIOS);
+
+// iOS'ta kullanıcı açıkça "Canlı kamerayı kullan" derse akış açılır (Android gibi).
+// Tercih cihazda saklanır; varsayılan yöntem fotoğraf çekip okumadır.
+const LIVE_IOS_KEY = 'mrc_barcode_ios_live';
+const liveCameraOnIOS = ref(readLivePreference());
+const useLiveOnIOS = computed(() => isIOS && liveCameraOnIOS.value);
+
+function readLivePreference() {
+    try { return localStorage.getItem(LIVE_IOS_KEY) === '1'; } catch { return false; }
+}
+
+async function enableLiveCamera() {
+    liveCameraOnIOS.value = true;
+    try { localStorage.setItem(LIVE_IOS_KEY, '1'); } catch { /* sessiz */ }
+    notice.value = '';
+    await nextTick();
+    if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
+    if (!videoEl.value || !isScannerSupported()) {
+        noticeOk.value = false;
+        notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
+        return;
+    }
+    await scanner.start(videoEl.value, onDetect);
+}
+
+function disableLiveCamera() {
+    liveCameraOnIOS.value = false;
+    try { localStorage.setItem(LIVE_IOS_KEY, '0'); } catch { /* sessiz */ }
+    scanner.stop();
+}
 
 // Kullanıcı bir kez fotoğraf yöntemiyle başarılı okuttuysa sonraki açılışlarda
 // native kamera arayüzünü kendiliğinden aç (her açılışta zorla açılmaz).
@@ -277,8 +335,20 @@ watch(() => props.open, async (v) => {
     notice.value = '';
     manual.value = '';
 
-    // iOS: canlı stream başlatılmaz. Ön panelde fotoğraf çekme birincil eylem,
-    // elle barkod girişi her zaman görünür kalır (aşağıdaki blok).
+    // iOS + kullanıcı canlı kamerayı seçtiyse Android gibi akışı başlat.
+    if (useLiveOnIOS.value) {
+        await nextTick();
+        if (!videoEl.value) await new Promise((resolve) => window.setTimeout(resolve, 80));
+        if (!videoEl.value || !isScannerSupported()) {
+            noticeOk.value = false;
+            notice.value = t('Kamera bu cihazda açılamıyor; kodu elle yazın.');
+            return;
+        }
+        await scanner.start(videoEl.value, onDetect);
+        return;
+    }
+
+    // iOS varsayılan: canlı stream açılmaz, fotoğraf çekme birincil eylem.
     if (preferNativeCapture.value) {
         if (nativeAutoOpen.value) {
             // flush:'post' sayesinde input DOM'da; kullanıcı hareketi korunur.
