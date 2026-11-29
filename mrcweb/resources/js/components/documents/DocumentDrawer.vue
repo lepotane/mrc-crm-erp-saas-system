@@ -122,6 +122,20 @@
                                 <span class="font-black text-[#B9FF66]">{{ formatMoney(viewTotals.grand, doc.currency_code) }}</span>
                             </div>
                         </div>
+                        <div
+                            v-if="doc.party_balance_before !== undefined || doc.party_balance_after !== undefined"
+                            class="pt-2 border-t border-white/[0.08] space-y-1.5 text-xs"
+                        >
+                            <p class="font-bold uppercase tracking-wider text-[#94A3B8]">{{ docT('Cari Bakiye') }}</p>
+                            <div class="flex items-center justify-between text-[#94A3B8]">
+                                <span>{{ $t('Önceki bakiye') }}</span>
+                                <span class="text-white font-semibold">{{ formatMoney(doc.party_balance_before ?? 0, doc.party_balance_currency || doc.currency_code) }}</span>
+                            </div>
+                            <div class="flex items-center justify-between text-[#94A3B8]">
+                                <span>{{ $t('Belge sonrası bakiye') }}</span>
+                                <span class="font-black text-[#B9FF66]">{{ formatMoney(doc.party_balance_after ?? 0, doc.party_balance_currency || doc.currency_code) }}</span>
+                            </div>
+                        </div>
                     </section>
 
                     <section class="flex flex-wrap gap-2">

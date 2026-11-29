@@ -293,6 +293,10 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'submit']);
 
+// Sunucu yanıtı gelene kadar (veya form kapanana kadar) ikinci gönderim engelli.
+// `saving` prop'u ebeveynden gelir; bazı akışlarda geciktiği için yerel kilit de var.
+let submitting = false;
+
 // satır hataları sunucuda "items.0.quantity" gibi düz anahtarlarla gelir
 const lineError = computed(() => firstErrorFor(props.errors, 'items'));
 
@@ -707,7 +711,10 @@ watch([() => form.issue_date, () => form.type], () => {
 });
 
 function onSubmit() {
+    if (submitting || props.saving) return;
+    submitting = true;
     if (!form.party_id) {
+        submitting = false;
         emit('submit', { clientError: t('Cari seçimi zorunludur.') });
         return;
     }
@@ -729,10 +736,12 @@ function onSubmit() {
             return item;
         });
     if (items.length === 0) {
+        submitting = false;
         emit('submit', { clientError: t('En az bir satır ekleyin.') });
         return;
     }
     if (items.some((it) => !(it.quantity > 0))) {
+        submitting = false;
         emit('submit', { clientError: t("Satır miktarı 0'dan büyük olmalıdır.") });
         return;
     }
@@ -744,4 +753,8 @@ function onSubmit() {
     if (form.notes) payload.notes = form.notes;
     emit('submit', { payload });
 }
+
+// Ebeveyn formu kapattığında (başarılı kayıt veya iptal) kilidi serbest bırak.
+watch(() => props.open, (v) => { if (!v) submitting = false; });
+
 </script>

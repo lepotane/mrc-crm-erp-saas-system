@@ -410,6 +410,8 @@ async function submitForm({ payload, clientError }) {
         formGeneralError.value = clientError;
         return;
     }
+    // İkinci koruma: ebeveyn seviyesinde de aynı isteğin tekrarını engelle.
+    if (formSaving.value) return;
     formSaving.value = true;
     formErrors.value = {};
     formGeneralError.value = '';

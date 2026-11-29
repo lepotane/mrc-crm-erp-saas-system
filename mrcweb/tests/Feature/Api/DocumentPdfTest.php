@@ -201,7 +201,10 @@ class DocumentPdfTest extends TestCase
             Document::findOrFail($doc['id'])
         ))->render();
         $this->assertStringContainsString('Fazla ödeme', $html);
-        $this->assertStringNotContainsString('-60,00', $html);
+        // Fazla ödeme satırı mutlak değerle gösterilir. Cari bakiye satırı ise
+        // gerçek borç/alacak durumunu yansıtır (fazla ödemede negatif olabilir).
+        $this->assertStringContainsString('Fazla ödeme', $html);
+        $this->assertStringContainsString('Belge sonrası cari bakiye', $html);
         $this->assertStringContainsString('60,00', $html);
     }
 

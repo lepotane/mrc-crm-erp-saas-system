@@ -6,9 +6,13 @@ use App\Http\Controllers\Api\V1\Concerns\ResolvesTenant;
 use App\Http\Controllers\Controller;
 use App\Models\Document;
 use App\Models\Payment;
+use App\Models\PrintTemplate;
+use App\Services\PartyBalance;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Dedoc\Scramble\Attributes\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Belge PDF üretimi : teklif / sipariş / fatura / alım faturası.
@@ -32,7 +36,7 @@ class DocumentPdfController extends Controller
         }
 
         if (! in_array($lang, ['tr', 'en'], true)) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'lang' => [__('Dil tr ya da en olmalıdır.')],
             ]);
         }
@@ -50,7 +54,7 @@ class DocumentPdfController extends Controller
      * parametresi gönderilirse tarayıcıda açılır (inline). Hata gövdesi sözleşmesi
      * ({message}) yalnız 401/403/404 gibi hata durumlarında devreye girer.
      */
-    #[\Dedoc\Scramble\Attributes\Response(
+    #[Response(
         status: 200,
         description: 'PDF dosyası (uygulama/pdf). Yanıt gövdesi ikili veridir; JSON sözleşmesi burada geçerli değildir.',
         mediaType: 'application/pdf',
@@ -90,7 +94,7 @@ class DocumentPdfController extends Controller
      *
      * Bu uç JSON DEĞİL dosya döndürür: Content-Type: application/pdf.
      */
-    #[\Dedoc\Scramble\Attributes\Response(
+    #[Response(
         status: 200,
         description: 'İrsaliye PDF dosyası (uygulama/pdf). Yanıt gövdesi ikili veridir.',
         mediaType: 'application/pdf',
@@ -214,12 +218,15 @@ class DocumentPdfController extends Controller
             'logoFile' => $logoFile,
             'paid' => $paid,
             'remaining' => round($grand - $paid, 4),
+            // Cari bakiye: belge öncesi / sonrası (fiş-fatura alt bilgisi).
+            'balanceBefore' => PartyBalance::aroundDocument($document)['before'],
+            'balanceAfter' => PartyBalance::aroundDocument($document)['after'],
             'money' => $money,
             'qty' => $qty,
             'date' => $date,
             'typeLabel' => $typeLabels[$document->type] ?? $document->type,
             'statusLabel' => $statusLabels[$document->status] ?? $document->status,
-            'tpl' => \App\Models\PrintTemplate::resolvedLayout(
+            'tpl' => PrintTemplate::resolvedLayout(
                 (int) $document->company_id,
                 $kind ?? match ($document->type) {
                     Document::TYPE_QUOTE => 'quote',

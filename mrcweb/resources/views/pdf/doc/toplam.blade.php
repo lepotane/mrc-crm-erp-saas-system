@@ -32,4 +32,14 @@
     <td class="val">{{ $money(abs($remaining)) }} {{ $document->currency_code }}</td>
   </tr>
   @endif
+  @if($party && isset($balanceBefore, $balanceAfter))
+  <tr class="bakiye">
+    <td class="lbl">{{ __('Önceki cari bakiye') }}:</td>
+    <td class="val">{{ $money($balanceBefore) }} {{ $document->currency_code }}</td>
+  </tr>
+  <tr class="bakiye grand">
+    <td class="lbl">{{ __('Belge sonrası cari bakiye') }}:</td>
+    <td class="val">{{ $money($balanceAfter) }} {{ $document->currency_code }}</td>
+  </tr>
+  @endif
 </table>

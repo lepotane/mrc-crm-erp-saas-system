@@ -26,6 +26,57 @@ class PartyBalance
     }
 
     /**
+     * Belge öncesi / sonrası cari bakiyesi (fiş, fatura, teklif alt bilgisi için).
+     *
+     * Mevcut döküm "sonra" değeridir. "Önce" değerini bulmak için bu belgenin
+     * ve ona bağlı ödemelerin etkisini geri çıkarırız; PartyBalance::build()
+     * ile aynı işaret sözleşmesi kullanılır (pozitif = alacağımız).
+     *
+     * @return array{before: float, after: float, currency: string}
+     */
+    public static function aroundDocument(Document $document): array
+    {
+        $party = $document->party;
+        $currency = $document->currency_code ?: ($party?->currency_code ?: 'TRY');
+
+        if (! $party) {
+            return ['before' => 0.0, 'after' => 0.0, 'currency' => $currency];
+        }
+
+        $after = static::for($party);
+        $afterTotal = round((float) ($after['totals']['balance'] ?? 0), 4);
+        $afterCurrency = round((float) ($after['by_currency'][$currency]['balance'] ?? $afterTotal), 4);
+
+        $effect = 0.0;
+        $settled = in_array($document->status, ['issued', 'partially_paid', 'paid'], true);
+
+        if ($settled) {
+            if ($document->type === Document::TYPE_INVOICE) {
+                $effect += (float) $document->grand_total;
+            } elseif ($document->type === Document::TYPE_PURCHASE) {
+                $effect -= (float) $document->grand_total;
+            }
+
+            $payments = Payment::where('company_id', $document->company_id)
+                ->where('document_id', $document->id)
+                ->get();
+            foreach ($payments as $payment) {
+                $effect += $payment->direction === Payment::DIRECTION_IN
+                    ? -(float) $payment->amount
+                    : (float) $payment->amount;
+            }
+        }
+
+        $effect = round($effect, 4);
+
+        return [
+            'before' => round($afterCurrency - $effect, 4),
+            'after' => $afterCurrency,
+            'currency' => $currency,
+        ];
+    }
+
+    /**
      * @return array{totals: array, by_currency: array, aging: array, open_documents: array, paid_map: array}
      */
     public static function for(Party $party): array

@@ -14,6 +14,7 @@ use App\Models\PrintJob;
 use App\Models\Product;
 use App\Models\StockMovement;
 use App\Models\Warehouse;
+use App\Services\PartyBalance;
 use App\Support\Audit;
 use App\Support\ExchangeRates;
 use App\Support\PlanLimits;
@@ -1173,6 +1174,13 @@ class DocumentController extends Controller
         $data['items_count'] = $document->relationLoaded('items')
             ? $document->items->count()
             : $document->items()->count();
+
+        // Cari bakiye: belge öncesi / sonrası (detay çekmecesi alt bilgisi).
+        // Yalnızca detay endpoint'inde çağrılır; liste sorgularını yavaşlatmaz.
+        $balance = PartyBalance::aroundDocument($document);
+        $data['party_balance_before'] = $balance['before'];
+        $data['party_balance_after'] = $balance['after'];
+        $data['party_balance_currency'] = $balance['currency'];
 
         return $data;
     }
