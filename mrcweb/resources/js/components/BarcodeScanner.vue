@@ -63,6 +63,13 @@
                     >
                         {{ $t('Canlı kamerayı kullan') }}
                     </button>
+                    <button
+                        type="button"
+                        class="w-full px-4 py-2 rounded-2xl text-xs font-bold text-[#94A3B8] hover:text-white"
+                        @click="close"
+                    >
+                        {{ $t('Vazgeç') }}
+                    </button>
                     <p class="text-[10px] leading-relaxed text-[#64748B]">
                         {{ $t('Canlı kamera her açılışta izin ister ve iOS kamera göstergesini yakar; görüntü kaydedilmez.') }}
                     </p>
@@ -117,6 +124,7 @@
                     capture="environment"
                     class="hidden"
                     @change="scanPhoto"
+                    @cancel="onPhotoCancel"
                 />
                 <button
                     v-if="!preferNativeCapture || useLiveOnIOS"
@@ -218,7 +226,19 @@ function rememberNativeUse() {
 }
 
 function openNativeCamera() {
-    photoInput.value?.click();
+    // iOS yalnızca gerçek kullanıcı dokunuşuyla açılan kamerayı düzgün kapatıyor.
+    // Otomatik .click() (watch içinde) kamera ekranını kilitliyordu.
+    if (event) event.preventDefault?.();
+    const input = photoInput.value;
+    if (!input) return;
+    input.value = '';
+    input.click();
+}
+
+function onPhotoCancel() {
+    // Kullanıcı native kamerada iptal ettiyse arayüzü de kapat.
+    notice.value = '';
+    close();
 }
 
 // Kamera hata kodları -> kullanıcıya yapılabilir Türkçe açıklama.
@@ -361,13 +381,9 @@ watch(() => props.open, async (v) => {
         return;
     }
 
-    // iOS varsayılan: canlı stream açılmaz, fotoğraf çekme birincil eylem.
+    // iOS varsayılan: canlı stream açılmaz. Native kamera YALNIZCA kullanıcı
+    // "Fotoğraf çekip oku" butonuna bastığında açılır (otomatik açma kaldırıldı).
     if (preferNativeCapture.value) {
-        if (nativeAutoOpen.value) {
-            // flush:'post' sayesinde input DOM'da; kullanıcı hareketi korunur.
-            if (!photoInput.value) await nextTick();
-            photoInput.value?.click();
-        }
         return;
     }
 
