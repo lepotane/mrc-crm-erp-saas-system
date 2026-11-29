@@ -67,9 +67,4 @@ return [
         // API kotasi/rate-limit doldugunda kac dk bekleyip yeniden denenecek.
         'retry_minutes' => (int) env('MRC_TRANSLATION_RETRY_MINUTES', 90),
     ],
-
-    // Kullanıcı bazlı ekran kilidi: standart PIN (kullanıcı sonradan değiştirir).
-    'screen_lock' => [
-        'default_pin' => env('MRC_SCREEN_LOCK_DEFAULT_PIN', '123456'),
-    ],
 ];

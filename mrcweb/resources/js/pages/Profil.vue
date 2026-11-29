@@ -202,8 +202,6 @@
             </div>
         </div>
 
-        <!-- Ekran kilidi kullanıcıya aittir; firma ayarlarında değil profilde. -->
-        <ScreenLockCard />
     </div>
 </template>
 
@@ -214,7 +212,6 @@ import { useTheme } from '../composables/useTheme';
 import client from '../api/client';
 import { t } from '../i18n';
 import PillButton from '../components/ui/PillButton.vue';
-import ScreenLockCard from '../components/account/ScreenLockCard.vue';
 import { Sun, Moon, Check, AlertCircle } from 'lucide-vue-next';
 
 const authStore = useAuthStore();

@@ -39,15 +39,11 @@ class CompanyContext
 
                 if ($company && ! $user->isSuperAdmin()) {
                     $relPath = trim($request->path(), '/');
-                    // Ekran kilidi kullanıcı ayarıdır: onay/abonelik beklemeden
-                    // durum okunabilmeli ve kilit açılabilmelidir.
                     $exemptPaths = [
                         'api/v1/me',
                         'api/v1/auth/logout',
                         'api/v1/companies',
                         'api/v1/companies/select',
-                        'api/v1/me/screen-lock',
-                        'api/v1/me/screen-lock/unlock',
                     ];
 
                     if (! in_array($relPath, $exemptPaths, true)) {

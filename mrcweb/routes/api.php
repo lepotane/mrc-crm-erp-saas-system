@@ -34,7 +34,6 @@ use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\ProductPriceController;
 use App\Http\Controllers\Api\V1\QuickSaleController;
 use App\Http\Controllers\Api\V1\ReportController;
-use App\Http\Controllers\Api\V1\ScreenLockController;
 use App\Http\Controllers\Api\V1\SearchController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\StockCountController;
@@ -121,14 +120,6 @@ Route::prefix('v1')->group(function () {
         Route::get('me', [MeController::class, 'me']);
         Route::patch('me/profile', [MeController::class, 'updateProfile']);
         Route::patch('me/locale', [MeController::class, 'updateLocale']);
-
-        // Ekran kilidi: kullanıcıya ait, firma ayarlarından bağımsız.
-        // Kilit açma 401 DÖNDÜRMEZ (client.js token'ı öldürür); hatalar 422'dir.
-        Route::get('me/screen-lock', [ScreenLockController::class, 'show']);
-        Route::patch('me/screen-lock', [ScreenLockController::class, 'update'])
-            ->middleware('throttle:auth');
-        Route::post('me/screen-lock/unlock', [ScreenLockController::class, 'unlock'])
-            ->middleware('throttle:auth');
 
         Route::get('companies', [MeController::class, 'companies']);
         Route::post('companies/select', [MeController::class, 'select']);

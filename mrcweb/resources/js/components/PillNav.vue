@@ -269,17 +269,6 @@
                 <div v-if="notifMenuOpen" @click="notifMenuOpen = false" class="fixed inset-0 z-40" />
             </div>
 
-            <!-- 6. Ekran Kilidi: kullanıcı bazlı, her an elle kilitle -->
-            <button
-                v-if="screenLockEnabled"
-                type="button"
-                @click="lockNow()"
-                class="w-11 h-11 lg:w-10 lg:h-10 rounded-full bg-[#212738] border border-white/[0.08] text-[#94A3B8] hover:text-[#B9FF66] hover:border-[#B9FF66]/40 flex items-center justify-center transition-all cursor-pointer focus:outline-none"
-                :title="$t('Ekranı kilitle')"
-            >
-                <LockKeyhole class="w-4 h-4" />
-            </button>
-
             <!-- 7. Kullanıcı Avatarı & Profil Menüsü -->
             <div class="relative">
                 <button
@@ -382,19 +371,16 @@ import {
     Moon,
     Trash2,
     ShieldCheck,
-    LockKeyhole,
 } from 'lucide-vue-next';
 import BrandMark from './BrandMark.vue';
 import GlobalSearch from './GlobalSearch.vue';
 import { USER_MENU } from '../menu';
-import { useScreenLock } from '../composables/useScreenLock';
 
 const router = useRouter();
 const route = useRoute();
 const authStore = useAuthStore();
 const notificationStore = useNotificationStore();
 const { isLight, toggleTheme } = useTheme();
-const { enabled: screenLockEnabled, lockNow } = useScreenLock();
 
 const companyMenuOpen = ref(false);
 const userMenuOpen = ref(false);

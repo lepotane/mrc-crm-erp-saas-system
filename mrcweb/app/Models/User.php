@@ -32,12 +32,6 @@ class User extends Authenticatable
         'user_class',
         'job_title',
         'avatar_color',
-        // Ekran kilidi kullanıcıya aittir; PIN yalnızca 'hashed' cast ile yazılır.
-        'lock_pin',
-        'lock_enabled',
-        'lock_timeout_minutes',
-        'lock_failed_attempts',
-        'lock_blocked_until',
     ];
 
     /**
@@ -51,8 +45,6 @@ class User extends Authenticatable
         // 2FA sırları API cevabında ASLA serileşmez (setup ucu açıkça döner, o kadar).
         'two_factor_secret',
         'two_factor_recovery_codes',
-        // Ekran kilidi PIN'i hash bile olsa serileşmez.
-        'lock_pin',
     ];
 
     /**
@@ -72,12 +64,6 @@ class User extends Authenticatable
             'two_factor_recovery_codes' => 'encrypted:array',
             'two_factor_confirmed_at' => 'datetime',
             'is_superadmin' => 'boolean',
-            // PIN atandığı anda hash'lenir; düz metin ne DB'de ne API'de durur.
-            'lock_pin' => 'hashed',
-            'lock_enabled' => 'boolean',
-            'lock_timeout_minutes' => 'integer',
-            'lock_failed_attempts' => 'integer',
-            'lock_blocked_until' => 'datetime',
         ];
     }
 
