@@ -2,6 +2,11 @@
 
 namespace Tests\Feature\Api;
 
+use App\Models\Document;
+use App\Models\Party;
+use App\Models\Product;
+use App\Models\StockMovement;
+use App\Models\Warehouse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -187,5 +192,84 @@ class PartiesTest extends TestCase
         $this->assertGreaterThanOrEqual(1, $list->json('meta.total'));
         $this->assertContains($partyId, array_column($list->json('data'), 'id'));
         $this->assertContains($name, array_column($list->json('data'), 'name'));
+    }
+
+    private function partyWithDocument(array $headers): array
+    {
+        $partyId = $this->apiPost('/api/v1/parties', ['name' => 'Hareketli Cari'], $headers)
+            ->assertCreated()->json('party.id');
+        $docId = $this->apiPost('/api/v1/documents', [
+            'type' => 'quote', 'party_id' => $partyId,
+            'items' => [['name' => 'Kalem', 'quantity' => 1, 'unit_price' => 100]],
+        ], $headers)->assertCreated()->json('document.id');
+
+        return [(int) $partyId, (int) $docId];
+    }
+
+    public function test_pasife_alma_hareketleri_korur(): void
+    {
+        $headers = $this->headersFrom($this->registerUser());
+        [$partyId, $docId] = $this->partyWithDocument($headers);
+
+        $res = $this->apiDelete("/api/v1/parties/{$partyId}?mode=deactivate", [], $headers)->assertOk()
+            ->assertJsonPath('mode', 'deactivate')
+            ->assertJsonPath('deactivated', true)
+            ->assertJsonPath('documents_count', 1);
+
+        $this->assertFalse($res->json('party.is_active'));
+        // Cari ve belgesi durur; yalnız is_active=false olur.
+        $this->apiGet("/api/v1/parties/{$partyId}", $headers)->assertOk()
+            ->assertJsonPath('party.is_active', false)
+            ->assertJsonPath('party.documents_count', 1);
+        $this->apiGet("/api/v1/documents/{$docId}", $headers)->assertOk();
+    }
+
+    public function test_kosulsuz_tam_silme_hareketlerle_birlikte_siler(): void
+    {
+        $headers = $this->headersFrom($this->registerUser());
+        [$partyId, $docId] = $this->partyWithDocument($headers);
+
+        $companyId = (int) Party::findOrFail($partyId)->company_id;
+        $warehouse = Warehouse::create(['company_id' => $companyId, 'name' => 'Ana Depo']);
+        $product = Product::create([
+            'company_id' => $companyId, 'name' => 'Silme Test Urunu', 'sku' => 'SILME-TEST-1',
+        ]);
+        StockMovement::create([
+            'company_id' => $companyId, 'product_id' => $product->id,
+            'warehouse_id' => $warehouse->id, 'type' => 'out', 'quantity' => 1,
+            'reference' => 'issue:'.$docId,
+        ]);
+
+        $this->apiDelete("/api/v1/parties/{$partyId}?mode=force", [], $headers)->assertOk()
+            ->assertJsonPath('mode', 'force')
+            ->assertJsonPath('documents_count', 1)
+            ->assertJsonPath('stock_movements_count', 1);
+
+        $this->apiGet("/api/v1/parties/{$partyId}", $headers)->assertStatus(404);
+        $this->assertSame(0, Document::withTrashed()->where('id', $docId)->count());
+        $this->assertSame(0, StockMovement::where('reference', 'issue:'.$docId)->count());
+    }
+
+    public function test_firma_ayari_varsayilan_silme_modunu_belirler(): void
+    {
+        $headers = $this->headersFrom($this->registerUser());
+        [$partyId, $docId] = $this->partyWithDocument($headers);
+
+        Party::findOrFail($partyId)->company->setSetting('party_delete_mode', 'deactivate');
+
+        // mode belirtilmezse firma ayarı (deactivate) uygulanır.
+        $this->apiDelete("/api/v1/parties/{$partyId}", [], $headers)->assertOk()
+            ->assertJsonPath('mode', 'deactivate');
+        $this->apiGet("/api/v1/documents/{$docId}", $headers)->assertOk();
+    }
+
+    public function test_gecersiz_silme_modu_422_doner(): void
+    {
+        $headers = $this->headersFrom($this->registerUser());
+        $partyId = $this->apiPost('/api/v1/parties', ['name' => 'Mod Testi'], $headers)
+            ->assertCreated()->json('party.id');
+
+        $this->apiDelete("/api/v1/parties/{$partyId}?mode=bogus", [], $headers)->assertStatus(422);
+        $this->apiGet("/api/v1/parties/{$partyId}", $headers)->assertOk();
     }
 }

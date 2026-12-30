@@ -64,6 +64,8 @@ class AuditEvent extends Model
             'invitation.cancelled' => 'Daveti iptal etti',
             'invitation.accepted' => 'Daveti kabul etti',
             'settings.updated' => 'Ayarları güncelledi',
+            'party.deactivated' => 'Cari hesabı pasife aldı',
+            'party.force_deleted' => 'Cari hesabı hareketleriyle birlikte sildi',
             'company.updated' => 'Firma bilgilerini güncelledi',
             'print_template.created' => 'Yazdırma şablonu oluşturdu',
             'print_template.updated' => 'Yazdırma şablonunu düzenledi',

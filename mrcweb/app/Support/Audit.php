@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\AuditEvent;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
 
 /**
  * Denetim kaydı — TEK yazma noktası .
@@ -36,6 +37,7 @@ class Audit
         'payment_settings.updated',
         'invitation.created', 'invitation.cancelled', 'invitation.accepted',
         'settings.updated', 'company.updated', 'product.updated',
+        'party.deactivated', 'party.force_deleted',
         'module.updated', 'plugin.installed',
         'stock_transfer.created', 'stock_count.created', 'stock_count.approved', 'stock_count.cancelled',
         'device.created', 'device.paired', 'device.deleted',
@@ -75,7 +77,7 @@ class Audit
 
     /** Controller kısayolu: istekten kullanıcı + IP'yi alır. */
     public static function fromRequest(
-        \Illuminate\Http\Request $request,
+        Request $request,
         string $action,
         ?int $companyId = null,
         ?Model $auditable = null,

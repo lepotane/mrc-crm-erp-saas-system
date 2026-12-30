@@ -128,7 +128,7 @@
                             class="hover:bg-white/[0.03] transition-colors cursor-pointer"
                         >
                             <td class="py-3 pr-3 font-mono text-xs text-[#94A3B8]">{{ party.code || '-' }}</td>
-                            <td class="py-3 pr-3 font-semibold text-white">{{ party.name }}</td>
+                            <td class="py-3 pr-3 font-semibold text-white">{{ party.name }} <Badge v-if="party.is_active === false" color="coral">{{ $t('Pasif') }}</Badge></td>
                             <td class="py-3 pr-3">
                                 <Badge :color="typeBadgeColor(party.type)">{{ $t(typeLabel(party.type)) }}</Badge>
                             </td>
@@ -306,12 +306,15 @@
                                     <div class="text-[#94A3B8] col-span-2">{{ $t('Adres') }}: <span class="text-white">{{ detail.address || '-' }}</span></div>
                                     <div v-if="detail.notes" class="text-[#94A3B8] col-span-2">{{ $t('Notlar') }}: <span class="text-white">{{ detail.notes }}</span></div>
                                 </div>
-                                <div class="flex items-center gap-2 pt-3">
+                                <div class="flex flex-wrap items-center gap-2 pt-3">
                                     <PillButton variant="secondary" size="sm" @click="startEdit">
                                         <Pencil class="w-3.5 h-3.5" /> {{ $t('Düzenle') }}
                                     </PillButton>
+                                    <PillButton v-if="detail.is_active === false" variant="secondary" size="sm" @click="setPartyActive(detail, true)">
+                                        {{ $t('Aktife Al') }}
+                                    </PillButton>
                                     <PillButton variant="danger" size="sm" @click="askDelete(detail)">
-                                        <Trash2 class="w-3.5 h-3.5" /> {{ $t('Sil') }}
+                                        <Trash2 class="w-3.5 h-3.5" /> {{ $t('Sil / Pasife Al') }}
                                     </PillButton>
                                 </div>
                             </div>
@@ -441,16 +444,47 @@
                         <AlertTriangle class="w-5 h-5 text-[#FFA0A0]" />
                     </div>
                     <div>
-                        <h3 class="text-base font-bold text-white">{{ $t('Cari Silinsin mi?') }}</h3>
-                        <p class="text-xs text-[#94A3B8]">{{ $t('Bu işlem geri alınamaz.') }}</p>
+                        <h3 class="text-base font-bold text-white">{{ $t('Cari Hesaba Ne Yapılsın?') }}</h3>
+                        <p class="text-xs text-[#94A3B8]">{{ $t('Bir işlem seçin. Koşulsuz tam silme geri alınamaz.') }}</p>
                     </div>
                 </div>
                 <p class="text-xs text-[#94A3B8] leading-relaxed bg-[#131722] p-3 rounded-xl border border-white/5">
-                    <strong class="text-white">{{ deletingParty.name }}</strong> {{ $t('kalıcı olarak silinecektir.') }}
+                    <strong class="text-white">{{ deletingParty.name }}</strong>
+                </p>
+                <div class="space-y-2">
+                    <label class="flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors"
+                        :class="deleteMode === 'conditional' ? 'border-[#B9FF66]/50 bg-[#B9FF66]/10' : 'border-white/10 bg-[#131722] hover:border-white/25'">
+                        <input type="radio" value="conditional" v-model="deleteMode" class="mt-0.5 accent-[#B9FF66]" />
+                        <span>
+                            <span class="block text-sm font-bold text-white">{{ $t('Koşullu Sil') }}</span>
+                            <span class="block text-xs text-[#94A3B8]">{{ $t('Hareket (belge/ödeme) yoksa siler; varsa engeller.') }}</span>
+                        </span>
+                    </label>
+                    <label class="flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors"
+                        :class="deleteMode === 'deactivate' ? 'border-[#8CD5F4]/50 bg-[#8CD5F4]/10' : 'border-white/10 bg-[#131722] hover:border-white/25'">
+                        <input type="radio" value="deactivate" v-model="deleteMode" class="mt-0.5 accent-[#8CD5F4]" />
+                        <span>
+                            <span class="block text-sm font-bold text-white">{{ $t('Pasife Al') }}</span>
+                            <span class="block text-xs text-[#94A3B8]">{{ $t('Hesap pasif olur; belgeler ve ödemeler kalır, sonra tekrar açılabilir.') }}</span>
+                        </span>
+                    </label>
+                    <label class="flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors"
+                        :class="deleteMode === 'force' ? 'border-[#FFA0A0]/60 bg-[#C55050]/15' : 'border-white/10 bg-[#131722] hover:border-white/25'">
+                        <input type="radio" value="force" v-model="deleteMode" class="mt-0.5 accent-[#FF6B6B]" />
+                        <span>
+                            <span class="block text-sm font-bold text-white">{{ $t('Koşulsuz Tam Sil') }}</span>
+                            <span class="block text-xs text-[#94A3B8]">{{ $t('Tüm belge, ödeme ve stok hareketleriyle birlikte kalıcı siler (yalnız yönetici).') }}</span>
+                        </span>
+                    </label>
+                </div>
+                <p v-if="deleteMode === 'force'" class="text-xs text-[#FFA0A0] leading-relaxed bg-[#C55050]/15 border border-[#C55050]/30 p-3 rounded-xl">
+                    {{ $t('Dikkat: Bu işlem geri alınamaz. Cariye ait tüm geçmiş hareketler silinir. Tsoft eşlemesi varsa sonraki senkronda cari tekrar gelebilir.') }}
                 </p>
                 <div class="flex items-center justify-end gap-3 pt-2">
                     <PillButton type="button" variant="ghost" size="md" :disabled="deleteSaving" @click="deletingParty = null">{{ $t('Vazgeç') }}</PillButton>
-                    <PillButton type="button" variant="danger" size="md" :loading="deleteSaving" @click="confirmDelete">{{ $t('Evet, Sil') }}</PillButton>
+                    <PillButton type="button" :variant="deleteMode === 'deactivate' ? 'secondary' : 'danger'" size="md" :loading="deleteSaving" @click="confirmDelete">
+                        {{ deleteMode === 'deactivate' ? $t('Pasife Al') : deleteMode === 'force' ? $t('Evet, Tamamen Sil') : $t('Evet, Sil') }}
+                    </PillButton>
                 </div>
             </div>
         </div>
@@ -729,25 +763,48 @@ async function submitEdit() {
     }
 }
 
-// --- Silme ---
+// --- Silme / pasife alma ---
+// Varsayılan mod firma ayarından (`party_delete_mode`) gelir; kullanıcı
+// silme penceresinde işlem anında değiştirebilir.
 const deletingParty = ref(null);
+const deleteMode = ref('conditional');
 const deleteSaving = ref(false);
 function askDelete(party) {
     deletingParty.value = party;
+    deleteMode.value = companyDeleteMode();
+}
+function companyDeleteMode() {
+    const m = companySettings.value.party_delete_mode;
+    return ['conditional', 'force', 'deactivate'].includes(m) ? m : 'conditional';
 }
 async function confirmDelete() {
     if (!deletingParty.value) return;
     deleteSaving.value = true;
     try {
-        await client.delete(`/parties/${deletingParty.value.id}`);
-        triggerSuccess(t('Cari hesap silindi.'));
+        const res = await client.delete(`/parties/${deletingParty.value.id}`, { params: { mode: deleteMode.value } });
+        triggerSuccess(res.data?.message || t('Cari hesap silindi.'));
+        const deactivated = deleteMode.value === 'deactivate' || res.data?.deactivated === true;
         deletingParty.value = null;
-        closeDetail();
+        if (deactivated && res.data?.party) {
+            detail.value = res.data.party;
+        } else {
+            closeDetail();
+        }
         refreshAll();
     } catch (err) {
         triggerError(err.response?.data?.message || t('Cari silinirken bir hata oluştu.'));
     } finally {
         deleteSaving.value = false;
+    }
+}
+async function setPartyActive(party, active) {
+    try {
+        const res = await client.patch(`/parties/${party.id}`, { is_active: active });
+        detail.value = res.data?.data || res.data?.party || res.data;
+        triggerSuccess(active ? t('Cari aktif hale getirildi.') : t('Cari pasife alındı.'));
+        refreshAll();
+    } catch (err) {
+        triggerError(err.response?.data?.message || t('Cari durumu güncellenemedi.'));
     }
 }
 

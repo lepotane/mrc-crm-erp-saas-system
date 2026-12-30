@@ -20,12 +20,13 @@ class SettingsController extends Controller
         'default_tax_rate',       // 0-100
         'invoice_series_prefix',  // FT, MS...
         'default_payment_days',   // 0-365
+        'party_delete_mode',      // conditional|force|deactivate (cari silme varsayılanı)
     ];
 
     /**
      * Firma ayarları: para birimi, varsayılan KDV oranı, fatura seri öneki, varsayılan vade
      *
-     * @response array{settings: array{currency_code: string, default_tax_rate: string, invoice_series_prefix: string, default_payment_days: string}}
+     * @response array{settings: array{currency_code: string, default_tax_rate: string, invoice_series_prefix: string, default_payment_days: string, party_delete_mode: string}}
      */
     public function index(Request $request)
     {
@@ -39,7 +40,7 @@ class SettingsController extends Controller
     /**
      * Firma ayarlarını güncelle (Admin)
      *
-     * @response array{settings: array{currency_code: string, default_tax_rate: string, invoice_series_prefix: string, default_payment_days: string}}
+     * @response array{settings: array{currency_code: string, default_tax_rate: string, invoice_series_prefix: string, default_payment_days: string, party_delete_mode: string}}
      */
     public function update(Request $request)
     {
@@ -53,6 +54,7 @@ class SettingsController extends Controller
             'settings.default_tax_rate' => ['sometimes', 'numeric', 'min:0', 'max:100'],
             'settings.invoice_series_prefix' => ['sometimes', 'nullable', 'string', 'max:6', 'regex:/^[A-Za-z0-9]+$/'],
             'settings.default_payment_days' => ['sometimes', 'integer', 'min:0', 'max:365'],
+            'settings.party_delete_mode' => ['sometimes', 'string', Rule::in(['conditional', 'force', 'deactivate'])],
         ]);
 
         $company = $request->user()->currentCompany;
@@ -67,6 +69,7 @@ class SettingsController extends Controller
             // kullanıcı kendi önekini yanlış yazdığını sonradan anlayabilir.
             if ($value === null || $value === '') {
                 $company->settings()->where('key', $key)->delete();
+
                 continue;
             }
 
@@ -99,6 +102,7 @@ class SettingsController extends Controller
             'default_tax_rate' => $settings['default_tax_rate'] ?? '20',
             'invoice_series_prefix' => $settings['invoice_series_prefix'] ?? 'FT',
             'default_payment_days' => $settings['default_payment_days'] ?? '7',
+            'party_delete_mode' => $settings['party_delete_mode'] ?? 'conditional',
         ];
     }
 }

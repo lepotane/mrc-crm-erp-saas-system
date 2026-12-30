@@ -39,21 +39,24 @@ class ReconciliationReportTest extends TestCase
             'grand_total' => '120.0000',
         ]);
 
-        GibDocument::create([
+        $gib = GibDocument::create([
             'company_id' => $companyId,
             'document_id' => $document->id,
             'document_type' => 'invoice',
             'ettN' => '11111111-1111-4111-8111-111111111111',
             'status' => 'official_pending',
         ]);
+        // Rapor dönemi Kasım; kayıt tarihi de Kasım'a sabitlenir
+        // (aksi halde test bugünün tarihine bağlı kırılır).
+        $gib->forceFill(['created_at' => Carbon::parse('2026-11-15 10:00:00')])->save();
 
         AccountantTransfer::create([
             'company_id' => $companyId,
             'voucher_ids' => [$document->id],
             'driver' => 'file',
             'status' => 'transferred',
-            'transferred_at' => now(),
-        ]);
+            'transferred_at' => Carbon::parse('2026-11-15 10:00:00'),
+        ])->forceFill(['created_at' => Carbon::parse('2026-11-15 10:00:00')])->save();
 
         $report = (new ReconciliationReport)->generate(
             $companyId,

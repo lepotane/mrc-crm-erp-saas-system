@@ -321,6 +321,27 @@
                                     {{ Array.isArray(settingsErrors.default_payment_days) ? settingsErrors.default_payment_days[0] : settingsErrors.default_payment_days }}
                                 </p>
                             </div>
+
+                            <!-- Cari Hesap Silme Modu -->
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-semibold text-[#94A3B8] tracking-wide mb-1.5">
+                                    {{ $t('Cari Hesap Silme Modu (varsayılan)') }}
+                                </label>
+                                <select
+                                    v-model="settingsForm.party_delete_mode"
+                                    class="w-full px-4 py-2.5 bg-[#131722] border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-[#B9FF66] transition-all cursor-pointer"
+                                >
+                                    <option value="conditional">{{ $t('Koşullu Sil') }} — {{ $t('hareket varsa silme engellenir') }}</option>
+                                    <option value="deactivate">{{ $t('Pasife Al') }} — {{ $t('hesap pasifleşir, hareketler kalır') }}</option>
+                                    <option value="force">{{ $t('Koşulsuz Tam Sil') }} — {{ $t('hareketlerle birlikte siler (yalnız yönetici)') }}</option>
+                                </select>
+                                <p class="text-xs text-[#64748B] mt-1.5">
+                                    {{ $t('Silme penceresinde işlem anında da değiştirilebilir. Koşulsuz tam silme yalnızca yönetici tarafından yapılabilir.') }}
+                                </p>
+                                <p v-if="settingsErrors.party_delete_mode" class="text-xs text-[#FFA0A0] mt-1.5">
+                                    {{ Array.isArray(settingsErrors.party_delete_mode) ? settingsErrors.party_delete_mode[0] : settingsErrors.party_delete_mode }}
+                                </p>
+                            </div>
                         </div>
 
                         <div class="flex items-center justify-end pt-4 border-t border-white/[0.08]">
@@ -680,6 +701,7 @@ const settingsForm = reactive({
     default_tax_rate: 20,
     invoice_series_prefix: 'FT',
     default_payment_days: 14,
+    party_delete_mode: 'conditional',
 });
 const settingsErrors = ref({});
 const isSettingsForbidden = ref(false);
@@ -745,6 +767,7 @@ async function fetchSettings() {
             if (st.default_tax_rate !== undefined) settingsForm.default_tax_rate = Number(st.default_tax_rate);
             if (st.invoice_series_prefix !== undefined) settingsForm.invoice_series_prefix = st.invoice_series_prefix;
             if (st.default_payment_days !== undefined) settingsForm.default_payment_days = Number(st.default_payment_days);
+            if (st.party_delete_mode !== undefined) settingsForm.party_delete_mode = st.party_delete_mode;
         }
         isSettingsForbidden.value = false;
     } catch (err) {
@@ -807,6 +830,7 @@ async function saveSettings() {
                 default_tax_rate: settingsForm.default_tax_rate,
                 invoice_series_prefix: settingsForm.invoice_series_prefix,
                 default_payment_days: settingsForm.default_payment_days,
+                party_delete_mode: settingsForm.party_delete_mode,
             },
         };
 

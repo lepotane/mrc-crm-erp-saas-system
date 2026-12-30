@@ -9,10 +9,13 @@ use App\Models\Currency;
 use App\Models\Document;
 use App\Models\Party;
 use App\Models\Payment;
+use App\Models\StockMovement;
+use App\Support\Audit;
 use App\Support\ReportCache;
 use Dedoc\Scramble\Attributes\BodyParameter;
 use Dedoc\Scramble\Attributes\Response;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class PartyController extends Controller
@@ -130,7 +133,13 @@ class PartyController extends Controller
 
         $party->load('contacts');
 
-        return response()->json(['party' => $this->present($party)]);
+        $presented = $this->present($party);
+        $presented['documents_count'] = Document::where('company_id', $party->company_id)
+            ->where('party_id', $party->id)->count();
+        $presented['payments_count'] = Payment::where('company_id', $party->company_id)
+            ->where('party_id', $party->id)->count();
+
+        return response()->json(['party' => $presented]);
     }
 
     /**
@@ -174,27 +183,114 @@ class PartyController extends Controller
     }
 
     /**
-     * Cari hesabı sil (belge veya ödeme bağlantısı varsa silinemez)
+     * Cari hesabı sil / pasife al.
      *
-     * @response array{message: string}
+     * `?mode=` (veya DELETE gövdesinde `mode`):
+     * - conditional (varsayılan; firma ayarı `party_delete_mode` bunu belirler):
+     *   belge/ödeme bağlantısı varsa silme engellenir.
+     * - deactivate: hesap pasife alınır; belgeler ve ödemeler kalır.
+     * - force: Admin yetkisiyle belge/ödeme/stok hareketleriyle birlikte TAM silinir.
+     *
+     * @response array{message: string, mode: string, deactivated: bool, documents_count: int, payments_count: int, stock_movements_count: int, party: array|null}
      */
     public function destroy(Request $request, Party $party)
     {
         $this->authorizeParty($request, $party);
 
-        // documents.party_id ve payments.party_id cascadeOnDelete: hareket görmüş cari
-        // silinirse belgeleri ve ödeme geçmişi de gider (veri kaybı). Bu yüzden engellenir.
-        // çöp kutusundaki (soft-delete) belgeler sayılmaz; onlar carıyla birlikte düşer.
-        $linked = Document::where('company_id', $party->company_id)
-            ->where('party_id', $party->id)->count()
-            + Payment::where('company_id', $party->company_id)
-                ->where('party_id', $party->id)->count();
+        $mode = (string) ($request->query('mode') ?? $request->input('mode') ?? '');
+        if ($mode === '') {
+            $mode = (string) ($party->company?->setting('party_delete_mode', 'conditional') ?? 'conditional');
+        }
+        if (! in_array($mode, ['conditional', 'force', 'deactivate'], true)) {
+            return response()->json([
+                'message' => __('Geçersiz silme modu.'),
+                'errors' => ['mode' => [__('Geçersiz silme modu.')]],
+            ], 422);
+        }
 
-        if ($linked > 0) {
+        // documents.party_id ve payments.party_id cascadeOnDelete: hareket görmüş cari
+        // silinirse belgeleri ve ödeme geçmişi de gider (veri kaybı). Bu yüzden
+        // conditional modda engellenir; çöp kutusundaki (soft-delete) belgeler
+        // sayılmaz, onlar carıyla birlikte düşer.
+        $documentsCount = Document::where('company_id', $party->company_id)
+            ->where('party_id', $party->id)->count();
+        $paymentsCount = Payment::where('company_id', $party->company_id)
+            ->where('party_id', $party->id)->count();
+
+        if ($mode === 'deactivate') {
+            $party->forceFill(['is_active' => false])->save();
+            ReportCache::bump($party->company_id);
+            Audit::fromRequest($request, 'party.deactivated', $party->company_id, $party, [
+                'documents_count' => $documentsCount, 'payments_count' => $paymentsCount,
+            ]);
+
+            return response()->json([
+                'message' => __('Cari hesap pasife alındı.'),
+                'mode' => $mode, 'deactivated' => true,
+                'documents_count' => $documentsCount, 'payments_count' => $paymentsCount,
+                'stock_movements_count' => 0,
+                'party' => $this->present($party->refresh()),
+            ]);
+        }
+
+        if ($mode === 'force') {
+            if (! $request->user()?->hasRole('Admin')) {
+                return response()->json([
+                    'message' => __('Koşulsuz tam silme için yönetici yetkisi gereklidir.'),
+                ], 403);
+            }
+
+            $stockMovementsCount = 0;
+            DB::transaction(function () use ($party, &$documentsCount, &$paymentsCount, &$stockMovementsCount) {
+                $documentIds = Document::withTrashed()
+                    ->where('company_id', $party->company_id)
+                    ->where('party_id', $party->id)
+                    ->pluck('id')->all();
+                $documentsCount = count($documentIds);
+
+                // Stok hareketleri belgeye FK ile değil `reference` iziyle bağlıdır
+                // (issue:<id> / return:<id>); tam silmede onlar da gider, yoksa
+                // belgesiz stok etkisi bakiyede sahte kalır.
+                if ($documentIds !== []) {
+                    $references = [];
+                    foreach ($documentIds as $documentId) {
+                        $references[] = 'issue:'.$documentId;
+                        $references[] = 'return:'.$documentId;
+                    }
+                    $stockMovementsCount = StockMovement::where('company_id', $party->company_id)
+                        ->whereIn('reference', $references)->count();
+                    StockMovement::where('company_id', $party->company_id)
+                        ->whereIn('reference', $references)->delete();
+                }
+
+                $party->delete(); // FK cascade: belgeler(+kalemler), ödemeler, kişiler düşer
+            });
+
+            ReportCache::bump($party->company_id);
+            Audit::fromRequest($request, 'party.force_deleted', $party->company_id, null, [
+                'party_id' => $party->id, 'party_name' => $party->name,
+                'documents_count' => $documentsCount, 'payments_count' => $paymentsCount,
+                'stock_movements_count' => $stockMovementsCount,
+            ]);
+
+            return response()->json([
+                'message' => __('Cari hesap hareketleriyle birlikte silindi.'),
+                'mode' => $mode, 'deactivated' => false,
+                'documents_count' => $documentsCount, 'payments_count' => $paymentsCount,
+                'stock_movements_count' => $stockMovementsCount,
+                'party' => null,
+            ]);
+        }
+
+        if ($documentsCount + $paymentsCount > 0) {
             // Depo/ürün/hesap guard’larıyla aynı desen: üst düzey message (arayüz
             // silme hatalarını buradan okur), alan hatası değil.
             return response()->json([
                 'message' => __('Bu cari hesap silinemez: bağlı belge veya ödeme kaydı var.'),
+                'mode' => $mode, 'deactivated' => false,
+                'documents_count' => $documentsCount, 'payments_count' => $paymentsCount,
+                'stock_movements_count' => 0,
+                'party' => null,
             ], 422);
         }
 
@@ -202,7 +298,12 @@ class PartyController extends Controller
 
         ReportCache::bump($party->company_id);
 
-        return response()->json(['message' => __('Cari hesap silindi.')]);
+        return response()->json([
+            'message' => __('Cari hesap silindi.'),
+            'mode' => $mode, 'deactivated' => false,
+            'documents_count' => 0, 'payments_count' => 0, 'stock_movements_count' => 0,
+            'party' => null,
+        ]);
     }
 
     /**

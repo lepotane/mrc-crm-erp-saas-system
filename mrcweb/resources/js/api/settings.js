@@ -16,6 +16,7 @@ export const DEFAULTS = {
     default_tax_rate: 20,
     invoice_series_prefix: 'FTR',
     default_payment_days: 7,
+    party_delete_mode: 'conditional',
 };
 
 export const companySettings = ref({ ...DEFAULTS });
