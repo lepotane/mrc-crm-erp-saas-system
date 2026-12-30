@@ -66,6 +66,8 @@ class AuditEvent extends Model
             'settings.updated' => 'Ayarları güncelledi',
             'party.deactivated' => 'Cari hesabı pasife aldı',
             'party.force_deleted' => 'Cari hesabı hareketleriyle birlikte sildi',
+            'import.products' => 'Toplu ürün ekledi',
+            'import.parties' => 'Toplu cari ekledi',
             'company.updated' => 'Firma bilgilerini güncelledi',
             'print_template.created' => 'Yazdırma şablonu oluşturdu',
             'print_template.updated' => 'Yazdırma şablonunu düzenledi',

@@ -35,7 +35,11 @@
                     </template>
                 </div>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <PillButton variant="secondary" size="md" @click="bulkImportOpen = true">
+                    <Upload class="w-4 h-4" />
+                    <span>{{ $t('Toplu Müşteri Ekle') }}</span>
+                </PillButton>
                 <PillButton variant="primary" size="md" @click="openCreate">
                     <Plus class="w-4 h-4 stroke-[3]" />
                     <span>{{ $t('Yeni Cari') }}</span>
@@ -488,6 +492,16 @@
                 </div>
             </div>
         </div>
+
+        <!-- TOPLU MÜŞTERİ EKLE MODALI -->
+        <BulkImportModal
+            :open="bulkImportOpen"
+            kind="parties"
+            title="Toplu Müşteri Ekle"
+            description="Cari adı zorunludur. Tip alanına Müşteri / Tedarikçi / Her İkisi yazılır. Kod veya vergi numarası eşleşirse cari güncellenir."
+            @close="bulkImportOpen = false"
+            @done="refreshAll"
+        />
     </div>
 </template>
 
@@ -499,12 +513,13 @@ import PillButton from '../components/ui/PillButton.vue';
 import StatusPill from '../components/ui/StatusPill.vue';
 import Badge from '../components/ui/Badge.vue';
 import SkeletonPill from '../components/ui/SkeletonPill.vue';
+import BulkImportModal from '../components/import/BulkImportModal.vue';
 import client from '../api/client';
 import { t } from '../i18n';
 import { formatNumber, formatMoney } from '../utils/format';
 import { companySettings, loadCompanySettings } from '../api/settings';
 import {
-    Users, Wallet, Plus, Search, Eye, Pencil, Trash2,
+    Users, Wallet, Plus, Search, Eye, Pencil, Trash2, Upload,
     Check, AlertCircle, AlertTriangle, X,
 } from 'lucide-vue-next';
 
@@ -766,6 +781,7 @@ async function submitEdit() {
 // --- Silme / pasife alma ---
 // Varsayılan mod firma ayarından (`party_delete_mode`) gelir; kullanıcı
 // silme penceresinde işlem anında değiştirebilir.
+const bulkImportOpen = ref(false);
 const deletingParty = ref(null);
 const deleteMode = ref('conditional');
 const deleteSaving = ref(false);

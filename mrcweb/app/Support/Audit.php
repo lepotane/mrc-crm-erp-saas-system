@@ -38,6 +38,7 @@ class Audit
         'invitation.created', 'invitation.cancelled', 'invitation.accepted',
         'settings.updated', 'company.updated', 'product.updated',
         'party.deactivated', 'party.force_deleted',
+        'import.products', 'import.parties',
         'module.updated', 'plugin.installed',
         'stock_transfer.created', 'stock_count.created', 'stock_count.approved', 'stock_count.cancelled',
         'device.created', 'device.paired', 'device.deleted',

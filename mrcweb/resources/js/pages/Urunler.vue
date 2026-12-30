@@ -16,7 +16,11 @@
                     <StatusPill v-else color="violet" :dot="true">{{ formatNumber(productMeta?.total ?? products.length) }} {{ $t('Ürün') }}</StatusPill>
                 </div>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <PillButton v-if="activeTab === 'urunler'" variant="secondary" size="md" @click="bulkImportOpen = true">
+                    <Upload class="w-4 h-4" />
+                    <span>{{ $t('Toplu Ürün Ekle') }}</span>
+                </PillButton>
                 <PillButton v-if="activeTab === 'urunler'" variant="primary" size="md" @click="openCreate">
                     <Plus class="w-4 h-4 stroke-[3]" />
                     <span>{{ $t('Yeni Ürün') }}</span>
@@ -804,6 +808,16 @@
                 </div>
             </div>
         </div>
+
+        <!-- TOPLU ÜRÜN EKLE MODALI -->
+        <BulkImportModal
+            :open="bulkImportOpen"
+            kind="products"
+            title="Toplu Ürün Ekle"
+            description="Ürün adı zorunludur. Kategori ve birim adları yoksa otomatik oluşturulur. Aynı stok kodu varsa ürün güncellenir."
+            @close="bulkImportOpen = false"
+            @done="fetchProducts"
+        />
     </div>
 </template>
 
@@ -814,6 +828,7 @@ import Card from '../components/ui/Card.vue';
 import PillButton from '../components/ui/PillButton.vue';
 import StatusPill from '../components/ui/StatusPill.vue';
 import SkeletonPill from '../components/ui/SkeletonPill.vue';
+import BulkImportModal from '../components/import/BulkImportModal.vue';
 import client from '../api/client';
 import { t } from '../i18n';
 import { formatNumber, formatMoney } from '../utils/format';
@@ -826,6 +841,7 @@ import {
 const palette = ['#BC5FCF', '#459BBE', '#DC6F31', '#C55050', '#3D55B6', '#4E956A'];
 
 const route = useRoute();
+const bulkImportOpen = ref(false);
 const activeTab = ref('urunler');
 const globalSuccess = ref('');
 const globalError = ref('');

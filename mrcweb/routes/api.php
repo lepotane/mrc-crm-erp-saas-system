@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\BankAccountController;
 use App\Http\Controllers\Api\V1\BarcodeController;
 use App\Http\Controllers\Api\V1\BridgeController;
+use App\Http\Controllers\Api\V1\BulkImportController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\CompanyController;
 use App\Http\Controllers\Api\V1\CurrencyController;
@@ -156,6 +157,12 @@ Route::prefix('v1')->group(function () {
         Route::get('invitations', [InvitationController::class, 'index']);
         Route::post('invitations', [InvitationController::class, 'store']);
         Route::delete('invitations/{invitation}', [InvitationController::class, 'destroy']);
+
+        // Toplu ekleme: örnek Excel şablonu + doldurulmuş dosya ile ürün/cari aktarımı
+        Route::get('imports/products/template', [BulkImportController::class, 'productTemplate']);
+        Route::post('imports/products', [BulkImportController::class, 'importProducts']);
+        Route::get('imports/parties/template', [BulkImportController::class, 'partyTemplate']);
+        Route::post('imports/parties', [BulkImportController::class, 'importParties']);
 
         // Faz 2 — Cari hesaplar + iletişim kişileri
         Route::get('parties', [PartyController::class, 'index']);
